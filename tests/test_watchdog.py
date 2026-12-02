@@ -260,16 +260,33 @@ def _chroma_processes(journal_dir) -> list[str]:
     return found
 
 
-@pytest.mark.parametrize("tray_setting", [False, True], ids=["tray-off", "tray-on-but-no-tray"])
-def test_closing_the_window_ends_everything(mock_path, mock, baseline, journal_dir, tmp_path, tray_setting):
-    # The last session left Amber on, so the window starts with a filter (DC-2).
-    # tray-on-but-no-tray: the setting is on, but this desktop (offscreen) has no system
-    # tray, so closing must still quit.
+def _last_session(tmp_path, **extra):
+    """The last session left Amber on, so the window starts with a filter (DC-2)."""
     config = tmp_path / "config" / "chroma"
     config.mkdir(parents=True)
     (config / "settings-mock.json").write_text(json.dumps(
         {"schema_version": 2, "last_preset": "amber", "strength": 0.6, "dimming": 1.0,
-         "restore_last_filter_on_start": True, "display": "all", "tray_enabled": tray_setting}))
+         "restore_last_filter_on_start": True, "display": "all", **extra}))
+
+
+@pytest.fixture
+def short_journal_dir():
+    """A journal dir short enough for the control socket (Unix socket paths ≤ 107 bytes)."""
+    from conftest import unix_sockets_allowed
+
+    if not unix_sockets_allowed():
+        pytest.skip("this environment forbids Unix sockets (the menu icon's channel)")
+    import shutil
+    import tempfile
+
+    d = Path(tempfile.mkdtemp(prefix="ch"))
+    d.chmod(0o700)
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def test_closing_the_window_ends_everything(mock_path, mock, baseline, journal_dir, tmp_path):
+    _last_session(tmp_path)
     gui = subprocess.Popen([sys.executable, "-c", CLOSE_SCRIPT, str(mock_path), str(journal_dir)],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
@@ -283,3 +300,72 @@ def test_closing_the_window_ends_everything(mock_path, mock, baseline, journal_d
     assert _chroma_processes(journal_dir) == []  # nothing keeps running
     assert ramps(mock) == baseline  # original colours back
     assert not JournalStore(journal_dir).exists()
+
+
+MINIMISE_SCRIPT = CLOSE_SCRIPT.replace("w.close()  # what the window's X button does",
+                                       "w.showMinimized()  # the window's - button")
+
+
+def test_minimised_chroma_is_reached_by_the_eye_and_quits(mock_path, mock, baseline, short_journal_dir, tmp_path):
+    from chroma import control
+    from chroma.cli import main
+
+    journal_dir = short_journal_dir
+    ctl = control.socket_path(journal_dir)
+    _last_session(tmp_path, keep_running=True)  # an early 0.4 setting: now ignored
+    gui = subprocess.Popen([sys.executable, "-c", MINIMISE_SCRIPT, str(mock_path), str(journal_dir)],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        assert wait_until(lambda: ramps(mock) != baseline, timeout=10), "filter never applied"
+        assert gui.stdout.readline().strip() == "closing 1"
+        time.sleep(0.5)
+        assert gui.poll() is None and ramps(mock) != baseline  # minimised: palette stays on
+        # a second start (clicking the eye) brings the running window back and ends at once
+        start = time.monotonic()
+        assert main(["--backend", "mock", "--mock-state", str(mock_path), "--journal-dir", str(journal_dir)]) == 0
+        assert time.monotonic() - start < 2 and gui.poll() is None
+        assert control.send(ctl, "pause") == "ok"
+        assert wait_until(lambda: ramps(mock) == baseline, timeout=5)
+        assert control.send(ctl, "pause") == "ok"  # resume
+        assert wait_until(lambda: ramps(mock) != baseline, timeout=5)
+        assert main(["quit", "--journal-dir", str(journal_dir)]) == 0
+        assert gui.wait(timeout=10) == 0
+    finally:
+        if gui.poll() is None:
+            gui.kill()
+    assert _chroma_processes(journal_dir) == []
+    assert ramps(mock) == baseline
+    assert not JournalStore(journal_dir).exists()
+    assert not ctl.exists()  # the socket is removed on quit
+    assert control.send(ctl, "show") is None
+
+
+def test_closing_quits_even_with_an_early_0_4_keep_running_setting(mock_path, mock, baseline, journal_dir, tmp_path):
+    _last_session(tmp_path, keep_running=True, tray_enabled=True)
+    gui = subprocess.Popen([sys.executable, "-c", CLOSE_SCRIPT, str(mock_path), str(journal_dir)],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        assert wait_until(lambda: ramps(mock) != baseline, timeout=10), "filter never applied"
+        assert gui.stdout.readline().strip() == "closing 1"
+        assert gui.wait(timeout=10) == 0  # owner rule: X always ends CHROMA
+    finally:
+        if gui.poll() is None:
+            gui.kill()
+    assert _chroma_processes(journal_dir) == []
+    assert ramps(mock) == baseline
+
+
+def test_child_processes_use_python_m_chroma_from_source(monkeypatch):
+    from chroma.watchdog import chroma_command
+
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert chroma_command() == [sys.executable, "-m", "chroma"]
+    assert chroma_command("/x/python") == ["/x/python", "-m", "chroma"]
+
+
+def test_child_processes_use_the_bundled_program_when_packaged(monkeypatch):
+    from chroma.watchdog import chroma_command
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert chroma_command() == [sys.executable]
+    assert chroma_command("/x/python") == ["/x/python", "-m", "chroma"]  # explicit wins

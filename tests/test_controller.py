@@ -819,9 +819,3 @@ def test_running_colour_program_mentioned_at_start(session, store):
     v = c.view()
     assert v.level == "warning" and "Redshift is running" in v.message
 
-
-def test_tray_setting_is_saved(session, store):
-    c = make(session, store)
-    assert not c.view().tray_enabled
-    c.set_tray_enabled(True)
-    assert c.view().tray_enabled and store.load().settings.tray_enabled

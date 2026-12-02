@@ -1,0 +1,35 @@
+CHROMA
+Copyright (C) 2026 Morphysm
+
+This program is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+CHROMA is not a medical device.
+
+Full licence text: /usr/share/common-licenses/GPL-3 (Debian, Ubuntu, Mint), or
+https://www.gnu.org/licenses/gpl-3.0.txt
+
+CHROMA — third-party software in this package
+=============================================
+
+The packaged program bundles, unmodified, as separate shared libraries:
+
+* Python 3.12 — Python Software Foundation License Version 2.
+  https://docs.python.org/3/license.html
+
+* Qt 6, PySide6 6.12.1 and shiboken6 6.12.1 (The Qt Company) — used under the
+  GNU Lesser General Public License version 3 (LGPL-3.0-only).
+  The libraries are dynamically linked and can be replaced with compatible builds.
+  Source code: https://download.qt.io/official_releases/QtForPython/
+  and https://download.qt.io/official_releases/qt/
+  Licence text: https://www.gnu.org/licenses/lgpl-3.0.txt
+  (on Debian/Ubuntu/Mint also /usr/share/common-licenses/LGPL-3 and GPL-3)
+
+* PyInstaller bootloader — GPL-2.0 with the PyInstaller bootloader exception, which
+  allows distributing programs built with it under any licence.
+  https://pyinstaller.org/en/stable/license.html
+

@@ -1,5 +1,8 @@
 # Milestone 0.4 — report (2026-12-02)
 
+> Later the same day the owner replaced the tray icon: the eye is now CHROMA's only
+> icon (DECISIONS ADR-33, version 0.4.1). The tray sections below describe 0.4.0.
+
 Scope (SDD §9): tray, opt-in scheduler, suspend/resume and coexistence handling.
 Owner rules applied: keep the window minimalist (nothing new is visible until turned
 on), and closing the window ends CHROMA unless the user turns the tray on.

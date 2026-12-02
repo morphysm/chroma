@@ -1,10 +1,13 @@
 """Command line entry point.
 
-    chroma [gui]   [--backend mock|x11]     minimal GUI (default backend in 0.1: mock)
+    chroma [gui]   [--backend mock|x11]     the window (default backend: mock from source,
+                                            x11 in the installed package)
     chroma probe   [--backend ...]          read-only capability/topology report
     chroma status                           recovery journal / owner status
     chroma recover [--dry-run|--force|--discard] [--json]
     chroma selftest --backend x11           user-run supervised apply/restore test
+    chroma pause | reset | quit             tell the running CHROMA (menu icon's entries);
+                                            reset without a running CHROMA = recover
 
 ``chroma recover`` is the documented terminal recovery command (SDD §5). It uses the
 same journal, owner lock and ownership checks as the watchdog.
@@ -21,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from chroma import __version__
+from chroma import __version__, control, startup
 from chroma.backends import BACKEND_NAMES, BackendSpec, create_backend
 from chroma.models import ChromaError, GammaRamp, RecoveryUnavailable, group_by_crtc
 from chroma.recovery import (
@@ -35,9 +38,17 @@ from chroma.recovery import (
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_INCOMPLETE = 0, 1, 2, 3
 
 
+def default_backend() -> str:
+    """The installed package (a PyInstaller bundle) works on the real display, so that
+    `chroma` and `chroma recover` do what a user expects. From source the default stays
+    the mock, so development and tests never change a real display by accident."""
+    return "x11" if getattr(sys, "frozen", False) else "mock"
+
+
 def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--backend", choices=BACKEND_NAMES, default="mock",
-                   help="display backend (default: mock — never changes a real display)")
+    d = default_backend()
+    p.add_argument("--backend", choices=BACKEND_NAMES, default=d,
+                   help=f"display backend (default here: {d}; mock never changes a real display)")
     p.add_argument("--mock-state", help="mock display state file (default: <journal-dir>/mock-display.json)")
     p.add_argument("--display", help="X11 display name (default: $DISPLAY)")
     p.add_argument("--journal-dir", help="recovery directory (default: $XDG_RUNTIME_DIR/chroma)")
@@ -70,6 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
                       help="delete the journal without touching any display")
     r.add_argument("--json", action="store_true", help="machine-readable single-line result")
 
+    for name, text in (("pause", "pause or resume the running CHROMA's filters"),
+                       ("reset", "reset the running CHROMA; if none runs, recover"),
+                       ("quit", "quit the running CHROMA (original colours come back)")):
+        _common(sub.add_parser(name, help=text))
+
     t = sub.add_parser("selftest", help="supervised apply → reset → crash-restore test")
     _common(t)
     t.add_argument("--seconds", type=float, default=3.0)
@@ -97,7 +113,8 @@ def main(argv: list[str] | None = None) -> int:
         from chroma.watchdog import run_watchdog
 
         return run_watchdog(argv[1:])
-    known = {"gui", "probe", "status", "recover", "selftest", "-h", "--help", "--version"}
+    known = {"gui", "probe", "status", "recover", "selftest", "pause", "reset", "quit",
+             "-h", "--help", "--version"}
     if not argv or argv[0] not in known:
         argv = ["gui", *argv]
     args = build_parser().parse_args(argv)
@@ -108,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
             "status": cmd_status,
             "recover": cmd_recover,
             "selftest": cmd_selftest,
+            "pause": cmd_remote,
+            "reset": cmd_remote,
+            "quit": cmd_remote,
         }[args.cmd](args)
     except RecoveryUnavailable as exc:
         print(f"chroma: {exc}", file=sys.stderr)
@@ -123,11 +143,43 @@ def cmd_gui(args) -> int:
     from chroma.app import run_gui
 
     journal_dir = _journal_dir(args)
+    # Already running (for example minimised): bring it back.
+    ok, window_id = control.answer(control.send(control.socket_path(journal_dir), "show"))
+    if ok:
+        if window_id.isdigit():
+            startup.activate(int(window_id))  # as a direct user action: no flashing icon
+        startup.complete()  # no new window: end the desktop's busy cursor now
+        return EXIT_OK
+    if getattr(sys, "frozen", False):  # the installed package only
+        from chroma import desktop_icon
+
+        try:
+            desktop_icon.ensure()  # first start: put the eye on the desktop, once
+        except Exception:  # noqa: BLE001 — a missing icon must never stop CHROMA
+            pass
     spec = _spec(args, journal_dir)
     if spec.name == "x11":
         print("CHROMA: real X11 display mode. Emergency restore from a terminal:\n"
               "    chroma recover --backend x11", file=sys.stderr)
     return run_gui(spec, journal_dir, heartbeat_timeout=args.heartbeat_timeout)
+
+
+def cmd_remote(args) -> int:
+    """The menu icon's right-click entries: pause, reset, quit."""
+    startup.complete()  # these open no window: end the desktop's busy cursor now
+    journal_dir = _journal_dir(args)
+    if control.answer(control.send(control.socket_path(journal_dir), args.cmd))[0]:
+        return EXIT_OK
+    if args.cmd == "reset":
+        # Nothing is running: a palette left on by a crash is put right by recovery.
+        argv = ["recover", "--backend", args.backend, "--journal-dir", str(journal_dir)]
+        if args.mock_state:
+            argv += ["--mock-state", args.mock_state]
+        if args.display:
+            argv += ["--display", args.display]
+        return main(argv)
+    print("CHROMA is not running.")
+    return EXIT_OK
 
 
 def _ramp_kind(r: GammaRamp) -> str:

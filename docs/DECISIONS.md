@@ -1,4 +1,4 @@
-# Architecture decisions and SDD deviations — milestones 0.1 to 0.4
+# Architecture decisions and SDD deviations — milestones 0.1 to 0.4 and packaging
 
 Each entry gives the decision and the reason for it. The SDD itself is unchanged.
 
@@ -348,7 +348,7 @@ tray on.
 while the schedule is on, and "Resume filters" only while filters are paused. With one
 monitor and nothing turned on, the window is 0.3's plus that button.
 
-**ADR-24: Tray (SDD §2).** Off by default (`tray_enabled: false`). When it is on and
+**ADR-24: Tray (SDD §2). Superseded by ADR-33 (no tray icon).** Off by default (`tray_enabled: false`). When it is on and
 the desktop has a system tray: an icon in the palette's colour (grey when nothing is
 applied or filters are paused), with Show CHROMA, Pause/Resume filters, Reset to
 original colours and Quit CHROMA. Closing the window then only hides it, and the
@@ -415,14 +415,153 @@ actually change under CHROMA. CHROMA never stops or reconfigures another program
 
 ### Unresolved in 0.4
 
-14. Tray checked by the owner on the real Cinnamon panel (2026-12-02): the icon appears,
-    clicking it brings the hidden window back, Pause/Resume filters work, and Quit
-    restores the original colours with no process left. Automated tray tests still
-    drive the menu directly; the test displays have no system tray.
+14. Tray checked by the owner on the real Cinnamon panel (2026-12-02), then removed by
+    the owner's decision (ADR-33).
 15. Sleep and wake have not been tested on real hardware. Whether this X server keeps
     the ramps across suspend is unknown; both cases are handled and tested on the mock.
 16. Night Light is only named on Cinnamon and GNOME; other desktops get the general
     message.
-17. A second `chroma` started while one runs (for example hidden in the tray) shows
-    "CHROMA is already running"; it does not bring the first window forward.
+17. Resolved by ADR-33: a second start brings the running window back.
+
+## H. App icon and Linux package (owner request 2026-12-02)
+
+**ADR-30: Icon.** The owner's design (`eye_icon/`, copied to
+`packaging/icons/source.png`) is scaled by `packaging/make_icons.py` to the Linux
+menu sizes (16–512 px), a Windows `.ico` (16–256 px) and a 256 px app icon
+(`resources/chroma.png`). The window and taskbar use it; the tray keeps its dot in
+the palette's colour, which shows the state.
+
+**ADR-31: Linux package.** A `.deb` built with PyInstaller (one folder, own Python and
+Qt) under `/opt/chroma`, plus `/usr/bin/chroma` and a menu entry with the icon and
+right-click entries (ADR-33). No install
+scripts: the system's own triggers refresh the menu and icon cache. Needs glibc
+2.38 or newer (built on Linux Mint 22). Third-party notices (Python, Qt/PySide6
+under LGPL-3.0 as unmodified shared libraries, PyInstaller) are in
+`/usr/share/doc/morphysm-chroma/copyright`.
+
+Package name (owner, 2026-12-02): `morphysm-chroma`, with `Conflicts: chroma` and
+`Replaces: chroma`, so it takes the place of the 0.4.0 package `chroma`; Maintainer
+`Morphysm` with the owner's account email (owner's choice, visible to anyone who gets the
+package). The app keeps its names: CHROMA, the `chroma` command, `/opt/chroma`,
+`chroma.desktop`, icon `chroma`. Simulated with `apt-get -s` against this machine's
+package list: `Remv chroma [0.4.0]`, `Inst morphysm-chroma (0.4.1)`. Here the old package
+is on hold, which blocks that until it is released (`apt-mark unhold chroma`).
+
+**ADR-32: Packaged program.** When frozen, child processes (watchdog, recovery) are
+started as the bundled program itself instead of `python -m chroma`, and the default
+backend is x11, so `chroma` and `chroma recover` do what a user expects. From source
+the default stays the mock (tests and development never touch the real display).
+Verified on a private Xvfb with the program unpacked from the `.deb`: selftest
+byte-for-byte PASS, recover, start with the last palette, close via the window
+manager three times (exit 0, watchdog gone, original ramp back, no journal), stop
+by SIGTERM with nothing left.
+
+| # | SDD | Packaging | Why |
+|---|---|---|---|
+| D33 | §9 (1.0) licence before distribution | Resolved 2026-12-02: the owner chose GPL-3.0 (applied as GPL-3.0-or-later, the FSF's standard notice); see ADR-38 | — |
+
+**ADR-33: The eye is the only icon (owner, 2026-12-02). Its "Keep CHROMA running" part is superseded by ADR-35.** The owner saw two icons in
+the panel (the eye launcher and the tray dot) and chose "the eye does it all":
+- The tray icon is removed (`ui/tray.py` deleted).
+- The setting is now "Keep CHROMA running" (`keep_running`; an early 0.4 file's
+  `tray_enabled` is read as it and renamed at the next save). On: closing only hides
+  the window, and a Quit button (and Ctrl+Q) appears in it. Off (default): closing
+  quits, as before.
+- The running window listens on a Unix socket, `$XDG_RUNTIME_DIR/chroma/ctl` (private
+  directory, 0700), for one-line commands: `show`, `pause` (toggles), `reset`, `quit`.
+  They call the controller like the window's own buttons; nothing touches the display
+  outside the watchdog. The socket is removed on quit; a stale one left by a crash is
+  taken over only if nothing answers on it.
+- Starting CHROMA while it runs (clicking the eye) sends `show` and ends at once
+  (resolves unresolved item 17). The menu entry's right-click actions run
+  `chroma pause|reset|quit`; `reset` with nothing running is `chroma recover`.
+- Safety rule: the window only hides if this listener works. Otherwise closing quits,
+  so a hidden CHROMA can always be brought back or stopped.
+- The offline test now allows exactly this: a Unix stream socket in `control.py`; still
+  no network families, no TCP/UDP, no Qt network access.
+
+Owner, physical Cinnamon panel (2026-12-02, morphysm-chroma 0.4.1): right-clicking the
+eye shows Pause or resume filters, Reset to original colours and Quit CHROMA.
+
+Verified with the packaged program on a private Xvfb: closing hid the window (unmapped)
+with the palette kept; a second start returned in 0.2 s and mapped the window again;
+pause, resume and quit worked from the command line; quit restored the ramp, left no
+process, socket or journal. The unit tests that need Unix sockets are skipped where an
+environment forbids them (this development sandbox); outside it, all 416 pass.
+
+| # | SDD | Change | Why |
+|---|---|---|---|
+| D34 | §2 tray | No tray icon; its menu moved to the menu entry's right-click actions | Owner decision: one icon, the eye |
+
+**ADR-34: No lingering busy cursor (owner report, 2026-12-02, 0.4.2).** Quit from the
+eye's right-click menu left the desktop's busy cursor spinning for more than 10 s.
+Cause: the menu entry has `StartupNotify=true`, which the desktop also applies to its
+actions; it then waits for a window from `chroma quit`, which never opens one, until
+its timeout. Fix: `chroma pause|reset|quit`, and a second start that only brings the
+running window back, send the freedesktop startup-notification `remove` message for
+their `DESKTOP_STARTUP_ID` (`startup.py`: one X client message to the root window,
+nothing else). A normal start keeps the busy cursor until its window appears (Qt
+ends it). Verified on a private Xvfb with a listener in place of the desktop: all six
+cases sent `remove: ID=…` correctly, including an ID with a space. Version 0.4.2 (a
+rebuilt 0.4.1 would not install over the installed 0.4.1).
+Owner, physical desktop: the busy cursor now stops right after Quit.
+
+**ADR-35: X always quits (owner, 2026-12-02, 0.4.3).** With "Keep CHROMA running" on
+(carried over from the tray setting), X only hid the window and nothing showed that
+CHROMA still ran; the owner had to find CHROMA again in the file manager to quit it.
+Owner's choice: closing the window always ends CHROMA and brings back the original
+colours. To keep a palette on, minimise the window: the eye stays in the panel, and
+clicking it (or starting CHROMA again) restores the window. The option, the extra Quit
+button and the hide logic are removed; `tray_enabled` / `keep_running` in a settings
+file are ignored and dropped at the next save. The eye's right-click entries (pause,
+reset, quit) and "a second start brings the window back" stay (ADR-33).
+
+**ADR-36: The eye on the desktop (owner, 2026-12-02, 0.4.3).** A package must not write
+into home folders when it is installed (that runs as the system). The installed program
+does it instead, the first time each person starts it (`desktop_icon.py`): a copy of the
+menu entry in their desktop folder (XDG user dirs, so translated folder names work),
+executable (Nemo's trusted launcher) and marked `metadata::trusted`; only if the folder
+exists and has no `chroma.desktop`; once (a marker in `~/.config/chroma`), so a deleted
+icon is not put back. From source it never runs. Removing the package leaves that icon
+(it belongs to the person). Verified with the packaged program on a private Xvfb with a
+stand-in home: icon created (mode 755, identical to the menu entry); after deleting it
+and starting again, not put back; nothing left running.
+Incident: the closing and busy-cursor checks run right after it set only the XDG
+folders, not HOME, so the packaged program put the eye on the owner's real desktop
+(2026-12-02 19:55, before the owner installed 0.4.3). The owner noticed. The file was
+identical to what CHROMA makes; the "once" marker went to the temporary folder, so the
+owner's own first start is still untested. All check scripts now use a stand-in HOME.
+After removing that marker, the owner's first start put the eye on the desktop (owner,
+physical desktop, 2026-12-02).
+
+| # | SDD | Change | Why |
+|---|---|---|---|
+| D35 | §2 close behaviour | No option to keep CHROMA running when closed; minimise instead | Owner: a hidden CHROMA with no icon was a trap |
+| D36 | — | First start of the installed program writes one launcher to the desktop | Owner request; the package itself cannot |
+
+**ADR-37: The desktop eye brings CHROMA back (owner report, 2026-12-02, 0.4.4).** With
+CHROMA minimised, clicking the eye on the desktop made the panel icon flash, but the
+window did not come back. Cause: the second start asked the running window to show
+itself; that window's own activation request carries the time of the last X event it
+saw, which is older than the person's click, so Cinnamon's window manager (muffin)
+treats it as focus stealing and only marks the window "demands attention". Fix: the
+running window answers `show` with its window id, and the second start (launched by
+the click) sends EWMH `_NET_ACTIVE_WINDOW` itself with source indication 2 (a direct
+user action, as panels and `wmctrl -a` do) and the click time from its startup id
+(`startup.activate`). This is a window-manager request from the short-lived process,
+not display (gamma) state; the GUI process still never talks to X11 itself.
+Verified under muffin 6.6.3 (Cinnamon's window manager) on a private Xvfb: an app's own
+request with an old time left a minimised window iconic and flashing (the owner's bug);
+the new request alone restored and focused a window that never restores itself; the
+full flow (CHROMA minimised, another app focused and clicked, desktop eye clicked)
+restored and focused CHROMA three times out of three, no flashing.
+Owner, physical Cinnamon desktop: the desktop eye now brings a minimised CHROMA back.
+
+**ADR-38: Licence (owner, 2026-12-02, 0.4.5).** CHROMA is free software under the GNU
+GPL, version 3 or (at your option) any later version; Copyright (C) 2026 Morphysm.
+Full text in `LICENSE`; `pyproject.toml` declares `GPL-3.0-or-later`; the package's
+`/usr/share/doc/morphysm-chroma/copyright` starts with the GPL notice, followed by the
+third-party notices. The bundled Qt/PySide6 is LGPL-3.0, which allows this. The owner
+chose "GPL-3.0"; "or later" is the FSF's standard notice and was applied without asking
+again (changing it to "only" is a one-line edit).
 

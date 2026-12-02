@@ -152,7 +152,7 @@ def test_settings_contain_no_runtime_or_recovery_state(store):
     store.save(Settings(last_preset="amber"))
     keys = set(json.loads(store.path.read_text()))
     assert keys == {"schema_version", "last_preset", "strength", "dimming",
-                    "restore_last_filter_on_start", "display", "tray_enabled", "schedule"}
+                    "restore_last_filter_on_start", "display", "schedule"}
 
 
 def test_version_1_files_are_migrated_to_restore_at_start(store):
@@ -178,14 +178,13 @@ def test_mock_backend_has_its_own_settings_file(tmp_path):
     assert settings_path_for("mock", env) == tmp_path / "chroma" / "settings-mock.json"
 
 
-# --- 0.4: tray and schedule -----------------------------------------------------------
+# --- 0.4: keep running and schedule -----------------------------------------------------------
 
 from chroma.settings import ScheduleSettings, parse_hhmm, validate_schedule  # noqa: E402
 
 
-def test_tray_and_schedule_default_off(store):
+def test_schedule_default_off(store):
     s = store.load().settings
-    assert s.tray_enabled is False  # owner rule: closing the window quits
     assert s.schedule == ScheduleSettings() and s.schedule.enabled is False  # SDD §6
     assert (s.schedule.morning, s.schedule.morning_preset) == ("08:00", "daylight")
     assert (s.schedule.evening, s.schedule.evening_preset) == ("21:00", "amber")
@@ -194,16 +193,16 @@ def test_tray_and_schedule_default_off(store):
 def test_schedule_round_trip(store):
     sched = ScheduleSettings(enabled=True, morning="07:30", evening="22:15", evening_preset="deep_red",
                              evening_strength=0.8, paused=True, override="2026-12-02T21:00:00+01:00")
-    store.save(Settings(tray_enabled=True, schedule=sched))
+    store.save(Settings(schedule=sched))
     again = SettingsStore(store.path).load()
-    assert again.problems == () and again.settings.schedule == sched and again.settings.tray_enabled
+    assert again.problems == () and again.settings.schedule == sched
 
 
 def test_0_3_file_without_new_keys_loads_cleanly(store):
     write(store, {"schema_version": 2, "last_preset": "amber", "strength": 0.6, "dimming": 1.0,
                   "restore_last_filter_on_start": True, "display": "all"})
     r = store.load()
-    assert r.problems == () and r.settings.schedule == ScheduleSettings() and not r.settings.tray_enabled
+    assert r.problems == () and r.settings.schedule == ScheduleSettings()
 
 
 @pytest.mark.parametrize("field, value", [
@@ -227,11 +226,20 @@ def test_same_morning_and_evening_time_rejected():
     assert problems and (sched.morning, sched.evening) == ("08:00", "21:00")
 
 
-def test_invalid_tray_value_falls_back(store):
-    write(store, {"schema_version": 2, "tray_enabled": "on", "schedule": "x"})
+def test_invalid_schedule_falls_back(store):
+    write(store, {"schema_version": 2, "schedule": "x"})
     r = store.load()
-    assert not r.settings.tray_enabled and r.settings.schedule == ScheduleSettings()
-    assert len(r.problems) == 2
+    assert r.settings.schedule == ScheduleSettings() and len(r.problems) == 1
+
+
+def test_early_0_4_close_settings_are_ignored_and_dropped(store):
+    # owner, 2026-12-02: closing the window always quits; the old options are retired
+    write(store, {"schema_version": 2, "tray_enabled": True, "keep_running": True})
+    r = store.load()
+    assert r.problems == () and "keep_running" not in r.settings.extra
+    store.save(r.settings.with_(strength=0.5))
+    saved = json.loads(store.path.read_text())
+    assert "keep_running" not in saved and "tray_enabled" not in saved
 
 
 def test_parse_hhmm():

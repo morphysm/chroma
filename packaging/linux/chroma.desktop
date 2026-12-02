@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=CHROMA
+GenericName=Screen colour filter
+Comment=Colour palettes for your screen. Not a medical device.
+Exec=/opt/chroma/chroma --backend x11
+Icon=chroma
+Terminal=false
+Categories=Utility;
+Keywords=colour;color;filter;night;evening;screen;palette;
+StartupNotify=true
+StartupWMClass=CHROMA
+Actions=pause;reset;quit;
+
+[Desktop Action pause]
+Name=Pause or resume filters
+Exec=/opt/chroma/chroma pause --backend x11
+
+[Desktop Action reset]
+Name=Reset to original colours
+Exec=/opt/chroma/chroma reset --backend x11
+
+[Desktop Action quit]
+Name=Quit CHROMA
+Exec=/opt/chroma/chroma quit --backend x11

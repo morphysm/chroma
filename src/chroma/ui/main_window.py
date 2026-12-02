@@ -11,6 +11,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -32,6 +33,7 @@ from chroma.ui import theme
 from chroma.ui.palette_card import PaletteCard
 
 RESET_SHORTCUT = "Ctrl+R"
+QUIT_SHORTCUT = "Ctrl+Q"
 GRID_COLUMNS = 4  # SDD §2: two-by-four palette grid (2 rows × 4 columns)
 DEBOUNCE_MS = 80
 FRAME_MS = 20  # fade frame interval; the fade itself is time-based (~300 ms)
@@ -194,14 +196,17 @@ class MainWindow(QMainWindow):
         self.backend_label.setStyleSheet(f"color:{theme.MUTED};")
         top = QHBoxLayout()
         top.addWidget(self.backend_label, 1)
-        # Schedule and tray live behind this one button (owner rule: minimalist).
+        # The schedule lives behind this one button (owner rule: minimalist).
         self.options_btn = QPushButton("&Options…")
         self.options_btn.setAutoDefault(False)
-        self.options_btn.setAccessibleName("Options: schedule and tray")
+        self.options_btn.setAccessibleName("Options: schedule")
         self.options_btn.clicked.connect(self.open_options)
         top.addWidget(self.options_btn, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(top)
-        self.tray = None  # set by app.build(); see ui/tray.py
+        self.control = None  # set by app.build(); see ui/remote.py
+        self._quit_app = lambda: QApplication.instance().quit()
+        self.quit_shortcut = QShortcut(QKeySequence(QUIT_SHORTCUT), self)
+        self.quit_shortcut.activated.connect(self.quit_app)
 
         self.units_label = QLabel("Applies to: —")
         self.units_label.setWordWrap(True)
@@ -382,19 +387,20 @@ class MainWindow(QMainWindow):
     def open_options(self) -> None:
         from chroma.ui.options import OptionsDialog
 
-        available = bool(self.tray and self.tray.available)
-        self.options_dialog = OptionsDialog(self.controller, tray_available=available, parent=self)
+        self.options_dialog = OptionsDialog(self.controller, parent=self)
         self.options_dialog.open()
 
-    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
-        # Owner rule: closing ends CHROMA, unless the user turned the tray on and the
-        # desktop has one. Then the window only hides; Quit in the tray ends CHROMA.
-        if self.tray is not None and self.tray.active:
-            event.ignore()
-            self.hide()
-            self.tray.window_hidden()
-            return
-        super().closeEvent(event)
+    # Owner rule (2026-12-02): closing the window (X) always ends CHROMA and brings back
+    # the original colours. To keep a palette on, minimise: the eye stays in the panel.
+
+    def bring_back(self) -> None:
+        """The menu icon was clicked while CHROMA runs (for example minimised)."""
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_app(self) -> None:
+        self._quit_app()
 
     def _on_card(self, key: str) -> None:
         self.controller.select_preset(key)

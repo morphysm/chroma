@@ -200,8 +200,8 @@ class OwnerSession:
             pid = self.lock.live_owner_pid()
             self.lock = None
             raise SessionLocked(
-                f"CHROMA is already running (process {pid}). Use its window, or its tray icon "
-                "if the tray is turned on; choose Quit there to stop it.",
+                f"CHROMA is already running (process {pid}). Click CHROMA's icon to bring "
+                "its window back, or right-click the icon and choose Quit CHROMA.",
                 {"pid": pid},
             )
         return self._resolve_and_capture(action="auto")

@@ -1,4 +1,4 @@
-"""Options dialog: the schedule and the tray (both off by default).
+"""Options dialog: the schedule (off by default).
 
 Kept out of the main window so a user who never needs them never sees them (owner
 rule: minimalist). Nothing changes until OK; the controller validates again.
@@ -31,7 +31,7 @@ from chroma.ui import theme
 
 
 class OptionsDialog(QDialog):
-    def __init__(self, controller: Controller, *, tray_available: bool, parent: QWidget | None = None):
+    def __init__(self, controller: Controller, *, parent: QWidget | None = None):
         super().__init__(parent)
         self.controller = controller
         self.setWindowTitle("CHROMA options")
@@ -80,23 +80,6 @@ class OptionsDialog(QDialog):
         g.addWidget(note, 3, 0, 1, 4)
         lay.addWidget(box)
 
-        # tray -----------------------------------------------------------------------
-        tray_box = QGroupBox("When the window is closed")
-        t = QVBoxLayout(tray_box)
-        self.tray_on = QCheckBox("Keep CHROMA running in the &tray")
-        self.tray_on.setChecked(controller.tray_enabled and tray_available)
-        self.tray_on.setEnabled(tray_available)
-        t.addWidget(self.tray_on)
-        tray_note = QLabel(
-            "Off: closing the window quits CHROMA and brings back the original colours.\n"
-            "On: closing only hides the window; quit from the tray icon."
-            if tray_available
-            else "Your desktop has no system tray, so closing the window always quits CHROMA."
-        )
-        tray_note.setWordWrap(True)
-        tray_note.setStyleSheet(f"color:{theme.MUTED}; font-size:90%;")
-        t.addWidget(tray_note)
-        lay.addWidget(tray_box)
 
         self.error = QLabel()
         self.error.setWordWrap(True)
@@ -138,6 +121,4 @@ class OptionsDialog(QDialog):
             self.error.setText(str(exc))
             self.error.show()
             return
-        if self.tray_on.isEnabled() and self.tray_on.isChecked() != self.controller.tray_enabled:
-            self.controller.set_tray_enabled(self.tray_on.isChecked())
         super().accept()

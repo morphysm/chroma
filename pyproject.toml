@@ -1,14 +1,16 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "chroma"
-version = "0.4.0.dev0"
+version = "0.4.5"
 description = "CHROMA — offline desktop colour-filter utility for X11 (not a medical device)"
 readme = "README.md"
 requires-python = ">=3.10"
-# Licence intentionally not declared: SDD §9 (1.0) — choose with the project owner before distribution.
+# Owner, 2026-12-02: GNU GPL v3 or later. Copyright (C) 2026 Morphysm.
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 dependencies = [
     # Only QtCore/QtGui/QtWidgets are used. The full "PySide6" meta-package also
     # pulls Addons/WebEngine (~0.5 GB); Essentials is sufficient.
@@ -19,6 +21,9 @@ dependencies = [
 dev = [
     "pytest>=8",
 ]
+build = [
+    "pyinstaller>=6,<7",
+]
 
 [project.scripts]
 chroma = "chroma.cli:main"
@@ -27,7 +32,7 @@ chroma = "chroma.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-chroma = ["resources/*.json"]
+chroma = ["resources/*.json", "resources/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

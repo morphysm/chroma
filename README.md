@@ -37,11 +37,37 @@ Milestone 0.3, personalization (custom palettes were removed from the design by 
 Milestone 0.4, automation (all off until turned on under **Options…**):
 
 - schedule: a morning and an evening palette by your computer's clock (default when turned on: Daylight at 08:00, Amber at 21:00); choosing a palette yourself lasts until the next change; Reset pauses the schedule
-- tray icon (Show, Pause filters, Reset, Quit): only when turned on; then closing the window hides it. Off (the default), closing the window quits CHROMA and restores the original colours
+- closing the window (X) always quits CHROMA and restores the original colours. To keep a palette on, minimise the window: the eye stays in the panel. There is no tray icon (owner decisions after 0.4: the eye is the only icon, and X always quits)
 - another program changing the colours (Night Light, Redshift, …) is noticed within about 2 s while a filter is on; CHROMA pauses itself, names the likely program, and never fights it
 - after the computer wakes from sleep, a filter the system had reset is put back quietly
 
 Not yet: accessibility review, resource profiling on the target desktop, grayscale feasibility (0.5).
+
+## Install the package (Linux Mint 22 / Ubuntu 24.04 or newer, X11)
+
+Double-click `morphysm-chroma_0.4.5_amd64.deb` and choose Install (or
+`sudo apt install ./morphysm-chroma_0.4.5_amd64.deb`). The Debian package is called
+`morphysm-chroma`; it replaces the earlier package `chroma` (0.4.0) automatically,
+unless that one is on hold (`sudo apt-mark unhold chroma` first). The app keeps its
+name: CHROMA in the menu, the `chroma` command. CHROMA then appears in the menu with
+its eye icon. The first time each person starts it, CHROMA also puts the eye on their
+desktop (once; if they delete it, it is not put back). Right-click it in the menu for
+"Add to panel".
+
+The eye is CHROMA's only icon. Clicking it starts CHROMA, or brings back its window
+if it is already running. Its right-click entries: Pause or resume filters, Reset to
+original colours, Quit CHROMA (the same as `chroma pause`, `chroma reset`,
+`chroma quit`). Reset with no CHROMA running repairs colours left by a crash
+(`chroma recover`). Remove CHROMA with `sudo apt remove morphysm-chroma` (the icon on
+the desktop is yours and stays; delete it by hand).
+
+The package carries its own Python and Qt in `/opt/chroma` (about 150 MB installed).
+The installed `chroma` command works on the real display by default; from source the
+default stays the mock.
+
+Build it: `.venv/bin/pip install -e ".[build]"`, then `packaging/linux/build_deb.sh`
+(result in `dist/`). Icons are made from the owner's design with
+`packaging/make_icons.py`.
 
 ## Install (development)
 
@@ -112,7 +138,7 @@ away. The journal and `chroma recover` remain for that case.
 - Starting the way you left it has no switch in the window; `"restore_last_filter_on_start": false` in the settings file turns it off.
 - Monochrome is unavailable, because gamma ramps cannot mix channels.
 - The schedule only works while CHROMA is running; CHROMA does not start by itself at login yet.
-- The tray and waking from sleep have not been tested on the physical desktop yet (no tray and no sleep in the test display).
+- Waking from sleep has not been tested on the physical desktop.
 
 ## Tests
 
@@ -121,4 +147,8 @@ away. The journal and `chroma recover` remain for that case.
 CHROMA_XVFB_TESTS=1 .venv/bin/python -m pytest tests/test_x11_xvfb.py   # private Xvfb
 ```
 
-Licence: not chosen yet (SDD §9, to be decided with the project owner before distribution).
+Licence: GNU General Public License, version 3 or (at your option) any later version
+(`GPL-3.0-or-later`, full text in [`LICENSE`](LICENSE)). Copyright (C) 2026 Morphysm.
+CHROMA comes with no warranty. The package also contains third-party software under
+its own licences (Python, Qt/PySide6 under LGPL-3.0, PyInstaller):
+`packaging/THIRD_PARTY_NOTICES.txt`.

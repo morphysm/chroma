@@ -286,7 +286,7 @@ class WatchdogClient:
         self.heartbeat_timeout = heartbeat_timeout
         self.topology_interval = topology_interval
         self.request_timeout = request_timeout
-        self.python = python or sys.executable
+        self.python = python
         self.proc: subprocess.Popen | None = None
         self.sock: socket.socket | None = None
         self.dead = False
@@ -299,7 +299,7 @@ class WatchdogClient:
     def start(self) -> int:
         parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         cmd = [
-            self.python, "-m", "chroma", "watchdog",
+            *chroma_command(self.python), "watchdog",
             "--fd", str(child.fileno()),
             "--journal-dir", str(self.journal_dir),
             "--heartbeat-timeout", str(self.heartbeat_timeout),
@@ -431,6 +431,17 @@ class WatchdogClient:
         return report
 
 
+def chroma_command(python: str | None = None) -> list[str]:
+    """How to start another chroma process (watchdog, recovery).
+
+    In the packaged app (PyInstaller sets ``sys.frozen``) the bundled program is
+    ``sys.executable`` and takes chroma's arguments directly; otherwise it is
+    ``python -m chroma``."""
+    if python is None and getattr(sys, "frozen", False):
+        return [sys.executable]
+    return [python or sys.executable, "-m", "chroma"]
+
+
 def run_recovery_process(
     spec: BackendSpec, journal_dir: Path | str, *, python: str | None = None, timeout: float = 30.0
 ) -> dict[str, Any]:
@@ -438,7 +449,7 @@ def run_recovery_process(
 
     Used by the GUI when the watchdog dies, so the GUI process itself never touches
     the display (SDD §4: no GUI code manipulates X11)."""
-    cmd = [python or sys.executable, "-m", "chroma", "recover", "--json",
+    cmd = [*chroma_command(python), "recover", "--json",
            "--journal-dir", str(journal_dir), *spec.to_args()]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,

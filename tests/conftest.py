@@ -101,3 +101,15 @@ def crash(session: OwnerSession) -> None:
 
 
 PY = sys.executable
+
+
+def unix_sockets_allowed() -> bool:
+    """Some sandboxes forbid creating Unix sockets (socketpairs still work)."""
+    import socket
+
+    try:
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).close()
+    except PermissionError:
+        return False
+    return True
+

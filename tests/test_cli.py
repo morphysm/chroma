@@ -164,3 +164,145 @@ def test_version(capsys):
     with pytest.raises(SystemExit):
         main(["--version"])
     assert "chroma" in capsys.readouterr().out
+
+
+def test_default_backend_is_mock_from_source_and_x11_when_installed(monkeypatch):
+    import sys
+
+    from chroma.cli import build_parser
+
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert build_parser().parse_args(["recover"]).backend == "mock"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert build_parser().parse_args(["recover"]).backend == "x11"
+    assert build_parser().parse_args(["gui", "--backend", "mock"]).backend == "mock"
+
+
+def test_menu_entries_without_a_running_chroma(mock_path, mock, journal_dir, capsys):
+    from chroma.cli import main
+
+    for cmd in ("pause", "quit"):
+        assert main([cmd, "--journal-dir", str(journal_dir)]) == 0
+        assert "CHROMA is not running." in capsys.readouterr().out
+    # Reset with nothing running is the emergency recovery
+    assert main(["reset", "--backend", "mock", "--mock-state", str(mock_path),
+                 "--journal-dir", str(journal_dir)]) == 0
+    assert "nothing to recover" in capsys.readouterr().out
+
+
+def test_control_refuses_unknown_commands(tmp_path):
+    import pytest
+
+    from chroma import control
+
+    with pytest.raises(ValueError):
+        control.send(tmp_path / "ctl", "rm -rf")
+    assert control.send(tmp_path / "missing", "show") is None
+    assert not control.usable(tmp_path / ("x" * 120))
+
+
+def test_startup_remove_message_is_chunked_and_quoted():
+    from chroma import startup
+
+    chunks = startup.messages("cinnamon-123_TIME456")
+    assert all(len(c) == 20 for c in chunks)
+    text = b"".join(chunks)
+    assert text.startswith(b"remove: ID=cinnamon-123_TIME456\0")
+    assert text.rstrip(b"\0") == b"remove: ID=cinnamon-123_TIME456"
+    assert startup.quote('a b"c\\') == '"a b\\"c\\\\"'
+
+
+def test_startup_complete_only_with_an_id_and_a_display():
+    from chroma import startup
+
+    sent = []
+    env = {"DESKTOP_STARTUP_ID": "x_TIME1", "DISPLAY": ":5"}
+    assert startup.complete(env, send=sent.append) is True
+    assert "DESKTOP_STARTUP_ID" not in env and b"remove: ID=x_TIME1" in b"".join(sent[0])
+    assert startup.complete({"DISPLAY": ":5"}, send=sent.append) is False  # not started by the desktop
+    assert startup.complete({"DESKTOP_STARTUP_ID": "y"}, send=sent.append) is False  # no display
+    assert len(sent) == 1
+
+    def broken(_):
+        raise OSError("no X")
+
+    assert startup.complete({"DESKTOP_STARTUP_ID": "z", "DISPLAY": ":5"}, send=broken) is False
+
+
+def test_menu_entries_end_the_busy_cursor(monkeypatch, journal_dir, capsys):
+    from chroma import startup
+    from chroma.cli import main
+
+    done = []
+    monkeypatch.setattr(startup, "complete", lambda *a, **k: done.append(1) or True)
+    assert main(["quit", "--journal-dir", str(journal_dir)]) == 0
+    assert done == [1]
+
+
+def test_click_time_comes_from_the_launchers_startup_id():
+    from chroma import startup
+
+    assert startup.click_time("nemo-desktop-123-x_TIME98765") == 98765
+    assert startup.click_time("no-time-here") == 0
+    assert startup.click_time("") == 0
+
+
+def test_activate_asks_the_window_manager_with_the_click_time():
+    from chroma import startup
+
+    sent = []
+    env = {"DISPLAY": ":5", "DESKTOP_STARTUP_ID": "nemo_TIME4242"}
+    assert startup.activate(0x600007, env, send=lambda w, t: sent.append((w, t))) is True
+    assert sent == [(0x600007, 4242)]
+    assert env["DESKTOP_STARTUP_ID"] == "nemo_TIME4242"  # still there for complete()
+    assert startup.activate(0x600007, {"DISPLAY": ":5"}, send=lambda w, t: sent.append((w, t)))
+    assert sent[-1] == (0x600007, 0)  # started without a launcher: no click time
+    assert startup.activate(0x600007, {}, send=lambda w, t: sent.append((w, t))) is False  # no display
+    assert startup.activate(0, {"DISPLAY": ":5"}, send=lambda w, t: sent.append((w, t))) is False
+
+
+def test_second_start_brings_the_running_window_forward(monkeypatch, tmp_path):
+    import socket
+    import threading
+
+    from chroma import control, startup
+    from chroma.cli import main
+    from conftest import unix_sockets_allowed
+
+    if not unix_sockets_allowed():
+        pytest.skip("this environment forbids Unix sockets (the menu icon's channel)")
+    import tempfile
+
+    from pathlib import Path
+
+    journal = Path(tempfile.mkdtemp(prefix="ch"))
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(control.socket_path(journal)))
+    srv.listen(1)
+
+    def running_chroma():
+        conn, _ = srv.accept()
+        with conn:
+            assert conn.recv(64) == b"show\n"
+            conn.sendall(b"ok 6291463\n")
+
+    t = threading.Thread(target=running_chroma)
+    t.start()
+    calls = []
+    monkeypatch.setattr(startup, "activate", lambda w, *a, **k: calls.append(("activate", w)))
+    monkeypatch.setattr(startup, "complete", lambda *a, **k: calls.append(("complete",)))
+    try:
+        assert main(["--journal-dir", str(journal)]) == 0
+    finally:
+        t.join(2)
+        srv.close()
+    assert calls == [("activate", 6291463), ("complete",)]
+
+
+def test_control_answer_parsing():
+    from chroma import control
+
+    assert control.answer("ok") == (True, "")
+    assert control.answer("ok 123") == (True, "123")
+    assert control.answer("unknown") == (False, "")
+    assert control.answer(None) == (False, "")

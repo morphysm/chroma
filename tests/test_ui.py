@@ -355,7 +355,7 @@ def test_window_starts_the_way_it_was_left(qapp, spec, journal_dir, mock, baseli
         w.close()
 
 
-# --- 0.4: options, schedule line, tray (owner rule: nothing new unless turned on) -------
+# --- 0.4: options, schedule line, keep running (owner rule: nothing new unless turned on) -------
 
 
 def _open_with(qapp, spec, journal_dir, **kw):
@@ -371,20 +371,20 @@ def test_nothing_new_is_visible_by_default(ui):
     assert w.options_btn.isVisibleTo(w)
     for hidden in (w.schedule_row, w.resume_filters_btn, w.resume_schedule_btn):
         assert not hidden.isVisibleTo(w)
-    assert w.tray is not None and not w.tray.active
+    assert not hasattr(w, "quit_btn")  # no extra Quit button: X quits
 
 
 def test_options_dialog_turns_the_schedule_on(qapp, spec, journal_dir, mock, baseline):
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    client, controller, w = _open_with(qapp, spec, journal_dir, tray_available=False)
+    client, controller, w = _open_with(qapp, spec, journal_dir)
     controller._now = lambda: datetime(2026, 6, 10, 22, 0, tzinfo=ZoneInfo("Europe/Stockholm"))
     try:
         w.open_options()
         d = w.options_dialog
         assert not d.schedule_on.isChecked() and not d.rows["evening"][0].isEnabled()
-        assert not d.tray_on.isEnabled()  # no system tray here
+        assert not hasattr(d, "keep_on")  # the keep-running option is gone (owner, 2026-12-02)
         d.schedule_on.setChecked(True)
         d.rows["evening"][2].setValue(60)
         d.accept()
@@ -424,52 +424,173 @@ def test_reset_with_schedule_shows_resume_schedule(ui, qapp):
     assert not w.resume_schedule_btn.isVisibleTo(w) and not controller.schedule.paused
 
 
-def test_tray_menu_pause_resume_and_reset(qapp, spec, journal_dir, mock, baseline):
-    client, controller, w = _open_with(qapp, spec, journal_dir, tray_available=True)
-    tray = w.tray
-    try:
-        w.cards["amber"].button.click()
-        tray.pause_action.trigger()
+@pytest.fixture
+def short_ctl():
+    """A control socket path short enough for Unix sockets (≤ 107 bytes)."""
+    from conftest import unix_sockets_allowed
+
+    if not unix_sockets_allowed():
+        pytest.skip("this environment forbids Unix sockets (the menu icon's channel)")
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    d = Path(tempfile.mkdtemp(prefix="ch"))
+    yield d / "ctl"
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def ask(qapp, path, command):
+    """What the menu icon does: send a command, while this test's event loop runs."""
+    import threading
+    import time
+
+    from chroma import control
+
+    out = []
+    t = threading.Thread(target=lambda: out.append(control.send(path, command)))
+    t.start()
+    deadline = time.monotonic() + 5
+    while t.is_alive() and time.monotonic() < deadline:
         qapp.processEvents()
-        assert ramps(mock) == baseline and tray.pause_action.text() == "Resume filters"
+        time.sleep(0.005)
+    t.join(1)
+    for _ in range(3):
+        qapp.processEvents()  # the command runs right after the answer
+    return out[0] if out else None
+
+
+def raw_ask(qapp, path, payload: bytes) -> bytes:
+    """Bypass control.send's own check, to test what the window accepts."""
+    import socket
+    import threading
+    import time
+
+    out = []
+
+    def run():
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(3)
+            c.connect(str(path))
+            c.sendall(payload)
+            out.append(c.recv(64))
+
+    t = threading.Thread(target=run)
+    t.start()
+    deadline = time.monotonic() + 5
+    while t.is_alive() and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.005)
+    t.join(1)
+    return out[0] if out else b""
+
+
+def test_menu_icon_pause_resume_and_reset(qapp, spec, journal_dir, mock, baseline, short_ctl):
+    client, controller, w = _open_with(qapp, spec, journal_dir, control_path=short_ctl)
+    try:
+        assert w.control.listening
+        w.cards["amber"].button.click()
+        assert ask(qapp, short_ctl, "pause") == "ok"
+        assert ramps(mock) == baseline and controller.filters_paused
         assert w.resume_filters_btn.isVisibleTo(w)
-        tray.pause_action.trigger()
-        qapp.processEvents()
+        assert ask(qapp, short_ctl, "pause") == "ok"  # pressed again: resume
         assert ramps(mock) == expected(baseline, get_preset("amber").settings(0.35))
-        tray.reset_action.trigger()
-        qapp.processEvents()
+        assert ask(qapp, short_ctl, "reset") == "ok"
         assert ramps(mock) == baseline and controller.view().preset_key is None
-        assert not tray.pause_action.isEnabled()  # nothing to pause
     finally:
         controller.shutdown()
+        w.control.close()
         w.close()
 
 
-def test_tray_on_closing_hides_and_quit_ends(qapp, spec, journal_dir, mock, baseline):
-    client, controller, w = _open_with(qapp, spec, journal_dir, tray_available=True)
+def test_minimised_window_is_brought_back_and_quit_by_the_eye(qapp, spec, journal_dir, mock, baseline, short_ctl):
+    client, controller, w = _open_with(qapp, spec, journal_dir, control_path=short_ctl)
     quits = []
-    w.tray._quit_app = lambda: quits.append(1)
+    w._quit_app = lambda: quits.append(1)
     try:
         w.cards["amber"].button.click()
-        controller.set_tray_enabled(True)
+        w.showMinimized()
         qapp.processEvents()
-        assert w.tray.active and not qapp.quitOnLastWindowClosed()
-        w.close()
-        qapp.processEvents()
-        assert not w.isVisible()  # hidden, not closed
-        assert controller.view().session_state == "ready"  # still running, filter kept
-        assert ramps(mock) == expected(baseline, get_preset("amber").settings(0.35))
-        w.tray.show_action.trigger()
-        assert w.isVisible()
-        w.tray.quit_action.trigger()
-        assert quits == [1]
-        controller.set_tray_enabled(False)  # tray off again: closing quits
-        qapp.processEvents()
-        assert not w.tray.active and qapp.quitOnLastWindowClosed()
+        assert w.isMinimized()
+        assert ramps(mock) == expected(baseline, get_preset("amber").settings(0.35))  # palette stays on
+        assert ask(qapp, short_ctl, "show") == f"ok {int(w.winId())}"  # its window, for the WM
+        assert not w.isMinimized() and w.isVisible()
+        assert ask(qapp, short_ctl, "quit") == "ok" and quits == [1]
+        assert raw_ask(qapp, short_ctl, b"rm -rf\n") == b"unknown\n"  # the window refuses it
     finally:
         controller.shutdown()
+        w.control.close()
         w.close()
-        qapp.setQuitOnLastWindowClosed(True)
+
+
+def test_closing_always_quits(qapp, spec, journal_dir, short_ctl):
+    client, controller, w = _open_with(qapp, spec, journal_dir, control_path=short_ctl)
+    try:
+        assert qapp.quitOnLastWindowClosed()
+        assert w.close()  # accepted: the window really closes (and with it, CHROMA)
+        assert not w.isVisible()
+    finally:
+        controller.shutdown()
+        w.control.close()
+
+
+def test_listener_makes_its_private_directory(qapp, short_ctl):
+    import stat
+
+    from chroma.ui.remote import ControlServer
+
+    path = short_ctl.parent / "not-yet" / "ctl"
+    server = ControlServer(path, {})
+    try:
+        assert server.listening
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    finally:
+        server.close()
+
+
+def test_a_second_window_never_takes_over_a_running_chromas_socket(qapp, short_ctl):
+    import socket
+    import threading
+
+    from chroma.ui.remote import ControlServer
+
+    # a running CHROMA in another process, answering on the socket
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(short_ctl))
+    srv.listen(1)
+
+    def answer():
+        conn, _ = srv.accept()
+        with conn:
+            conn.recv(64)
+            conn.sendall(b"ok\n")
+
+    t = threading.Thread(target=answer)
+    t.start()
+    try:
+        second = ControlServer(short_ctl, {})
+        t.join(2)
+        assert not second.listening and short_ctl.exists()  # left alone
+    finally:
+        srv.close()
+
+
+def test_a_socket_left_by_a_crash_is_taken_over(qapp, short_ctl):
+    import socket
+
+    from chroma import control
+    from chroma.ui.remote import ControlServer
+
+    dead = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    dead.bind(str(short_ctl))
+    dead.close()  # file left behind, nobody listening
+    assert short_ctl.exists() and control.send(short_ctl, "ping") is None
+    server = ControlServer(short_ctl, {})
+    try:
+        assert server.listening
+    finally:
+        server.close()
+    assert not short_ctl.exists()
 
 
 HIDPI_SCRIPT = r"""
@@ -544,3 +665,12 @@ def test_gui_process_signal_quits_and_restores(mock_path, mock, baseline, journa
     finally:
         if gui.poll() is None:
             gui.kill()
+
+
+def test_app_icon_is_the_owners_eye_design(qapp):
+    from chroma.app import app_icon
+
+    icon = app_icon()
+    assert not icon.isNull()
+    size = icon.availableSizes()[0]
+    assert size.width() == size.height() == 256

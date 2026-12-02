@@ -32,17 +32,22 @@ def test_no_network_imports():
     assert not offenders
 
 
-def test_socket_use_is_local_socketpair_only():
+def test_socket_use_is_local_only():
     import re
 
     for path in SRC.rglob("*.py"):
         text = path.read_text()
-        for bad in ("AF_INET", "create_connection", "getaddrinfo", "gethostbyname", "SOCK_DGRAM"):
+        for bad in ("AF_INET", "create_connection", "getaddrinfo", "gethostbyname", "SOCK_DGRAM",
+                    "QTcp", "QUdp", "QNetworkAccess", "QHostAddress"):
             assert bad not in text, f"{path.name} uses {bad}"
-        assert not re.search(r"sock\w*\.connect\(", text), f"{path.name} connects a socket"
-        # socket objects are only socketpairs or wrap an inherited socketpair fd
+        # Socket objects are socketpairs, wrap an inherited socketpair fd, or (control.py
+        # only: the menu icon talking to the running window) a Unix socket in the private
+        # runtime directory.
         for m in re.finditer(r"socket\.socket\(([^)]*)\)", text):
-            assert m.group(1).startswith("fileno="), f"{path.name}: {m.group(0)}"
+            local = path.name == "control.py" and m.group(1) == "socket.AF_UNIX, socket.SOCK_STREAM"
+            assert m.group(1).startswith("fileno=") or local, f"{path.name}: {m.group(0)}"
+        if path.name != "control.py":
+            assert not re.search(r"\bs(ock\w*)?\.connect\(", text), f"{path.name} connects a socket"
 
 
 def test_runtime_lifecycle_makes_no_network_calls(monkeypatch, mock, journal_dir):

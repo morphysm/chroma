@@ -21,7 +21,7 @@ triggers a refresh.
 
 0.4 adds:
 
-* Pause filters / Resume filters (tray): the displays show their original colours,
+* Pause filters / Resume filters (the menu icon's right-click entry): the displays show their original colours,
   the choice is kept, and nothing is forgotten or saved as "no palette".
 * The optional schedule (SDD §6). The heartbeat (every 2 s) applies a scheduled
   change once per period (``scheduler.py``). Choosing a palette, intensity or dimming
@@ -150,7 +150,6 @@ class ViewState:
     display: str = ALL_DISPLAYS
     filters_paused: bool = False
     schedule_line: str = ""  # empty when the schedule is off
-    tray_enabled: bool = False
 
 
 class Controller:
@@ -233,7 +232,6 @@ class Controller:
             display=self.display,
             filters_paused=self.filters_paused,
             schedule_line=line,
-            tray_enabled=self._settings.tray_enabled,
         )
 
     def _notify(self) -> None:
@@ -394,7 +392,7 @@ class Controller:
             raise ValidationError(f"unknown display {key!r}")
         return self._change(replace(self.selection, display=key), by_hand=False)
 
-    # pause (tray) --------------------------------------------------------------
+    # pause (menu icon) ---------------------------------------------------------
 
     def pause_filters(self) -> bool:
         """Show the original colours for now, keeping the choice (and the schedule)."""
@@ -410,20 +408,14 @@ class Controller:
         self.filters_paused = False
         return self._change(self.selection, by_hand=False)
 
-    # schedule and tray settings ----------------------------------------------------
+    def toggle_pause(self) -> bool:
+        return self.resume_filters() if self.filters_paused else self.pause_filters()
+
+    # schedule --------------------------------------------------------------------
 
     @property
     def schedule(self) -> ScheduleSettings:
         return self._settings.schedule
-
-    @property
-    def tray_enabled(self) -> bool:
-        return self._settings.tray_enabled
-
-    def set_tray_enabled(self, on: bool) -> None:
-        self._settings = self._settings.with_(tray_enabled=bool(on))
-        self._save()
-        self._notify()
 
     def set_schedule(self, new: ScheduleSettings | Mapping[str, Any]) -> bool:
         """Turn the schedule on or off, or change its times and palettes. Turning it on

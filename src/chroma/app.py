@@ -76,7 +76,7 @@ def build(
     transition_seconds: float = TRANSITION_SECONDS,
     topology_interval: float = DEFAULT_TOPOLOGY_INTERVAL,
     settings_store: SettingsStore | None = None,
-    tray_available: bool | None = None,
+    control_path: Path | None = None,
 ):
     """Create controller + window (no event loop). Used by run_gui and the UI tests."""
     from chroma.ui.main_window import MainWindow
@@ -92,9 +92,22 @@ def build(
         else SettingsStore(settings_path_for(spec.name)),
     )
     window = MainWindow(controller, backend_name=spec.name)
-    from chroma.ui.tray import Tray
+    from chroma import control
+    from chroma.ui.remote import ControlServer
 
-    window.tray = Tray(controller, window, available=tray_available)
+    # The menu icon reaches this window here: click = show, right-click = pause/reset/quit.
+    window.control = ControlServer(
+        control_path if control_path is not None else control.socket_path(journal_dir),
+        {
+            "show": window.bring_back,
+            "pause": controller.toggle_pause,
+            "reset": controller.reset,
+            "quit": window.quit_app,
+        },
+        parent=window,
+        details={"show": lambda: str(int(window.winId()))},
+    )
+    window.render(controller.view())
     return client, controller, window
 
 
@@ -113,6 +126,17 @@ def missing_xcb_runtime() -> str | None:
     return None
 
 
+def app_icon():
+    """The owner's eye icon (made by packaging/make_icons.py)."""
+    from importlib import resources
+
+    from PySide6.QtGui import QIcon, QPixmap
+
+    pix = QPixmap()
+    pix.loadFromData(resources.files("chroma").joinpath("resources/chroma.png").read_bytes())
+    return QIcon(pix)
+
+
 def run_gui(spec: BackendSpec, journal_dir: Path, *, heartbeat_timeout: float = 15.0) -> int:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
@@ -123,10 +147,13 @@ def run_gui(spec: BackendSpec, journal_dir: Path, *, heartbeat_timeout: float = 
         return 1
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("CHROMA")
+    app.setDesktopFileName("chroma")  # groups the window with the menu entry's icon
+    app.setWindowIcon(app_icon())
     apply_dark_palette(app)
     _install_unix_signal_bridge(app)
 
     client, controller, window = build(spec, journal_dir, heartbeat_timeout=heartbeat_timeout)
+    app.aboutToQuit.connect(window.control.close)
     app.aboutToQuit.connect(controller.shutdown)
 
     heartbeat = QTimer()

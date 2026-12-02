@@ -11,9 +11,11 @@ Schema history: 1 (0.3 development) had ``restore_last_filter_on_start`` default
 false with no way to change it in the window, so a version-1 value is never a user
 choice; version-1 files are read as version 2 with that field set to true.
 
-0.4 added ``tray_enabled`` (default false: closing the window quits) and ``schedule``
-(default off). Both are additive with safe defaults, so the schema stays 2; CHROMA 0.3
-keeps them as unknown keys.
+0.4 added ``schedule`` (default off): additive with a safe default, so the schema
+stays 2; CHROMA 0.3 keeps it as an unknown key. Early 0.4 builds also had
+``tray_enabled`` / ``keep_running`` (closing the window only hid it). The owner
+retired that: closing always quits. Those keys are ignored and dropped on the next
+save.
 
 Damaged files are never silently destroyed. An unreadable file is renamed to
 ``settings.json.damaged`` (one copy kept) and defaults are used. A file written by a
@@ -43,7 +45,8 @@ MAX_BYTES = 64 * 1024
 ALL_DISPLAYS = "all"
 _KEY_MAX = 512
 _KNOWN = {"schema_version", "last_preset", "strength", "dimming",
-          "restore_last_filter_on_start", "display", "tray_enabled", "schedule"}
+          "restore_last_filter_on_start", "display", "schedule"}
+_RETIRED = {"tray_enabled", "keep_running"}  # early 0.4; closing now always quits
 _PERIOD_MAX = 64
 
 
@@ -148,7 +151,6 @@ class Settings:
     dimming: float = 1.0
     restore_last_filter_on_start: bool = True
     display: str = ALL_DISPLAYS  # "all", or a display key (see models.unit_key)
-    tray_enabled: bool = False  # SDD §2: closing hides to the tray only if the user turns this on
     schedule: ScheduleSettings = field(default_factory=ScheduleSettings)
     # Keys this version does not know, kept so a newer version's data is not lost.
     extra: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
@@ -162,7 +164,6 @@ class Settings:
             dimming=self.dimming,
             restore_last_filter_on_start=self.restore_last_filter_on_start,
             display=self.display,
-            tray_enabled=self.tray_enabled,
             schedule=self.schedule.to_dict(),
         )
         return d
@@ -241,20 +242,15 @@ def parse(raw: bytes) -> LoadResult:
     if not isinstance(display, str) or not display or len(display) > _KEY_MAX:
         problems.append("display is invalid; using all displays")
         display = ALL_DISPLAYS
-    tray = doc.get("tray_enabled", False)
-    if not isinstance(tray, bool):
-        problems.append("tray_enabled must be true or false; using false")
-        tray = False
     schedule, schedule_problems = validate_schedule(doc.get("schedule", {}))
     problems += schedule_problems
-    extra = {k: v for k, v in doc.items() if k not in _KNOWN}
+    extra = {k: v for k, v in doc.items() if k not in _KNOWN and k not in _RETIRED}
     settings = Settings(
         last_preset=preset,
         strength=_number(doc, "strength", STRENGTH_MIN, STRENGTH_MAX, d.strength, problems),
         dimming=_number(doc, "dimming", DIMMING_MIN, DIMMING_MAX, d.dimming, problems),
         restore_last_filter_on_start=restore,
         display=display,
-        tray_enabled=tray,
         schedule=schedule,
         extra=MappingProxyType(extra),
     )

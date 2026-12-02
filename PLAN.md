@@ -61,6 +61,26 @@ things hidden until turned on); closing the window ends CHROMA unless the owner 
 
 Owner check on the physical desktop (2026-12-02): the tray icon appears on the Cinnamon panel; after closing the window, clicking the icon brings it back. Pause filters and Resume filters from the tray menu work. Quit CHROMA from the tray restores the original colours and leaves no process (pgrep empty). The schedule applied the evening palette by itself at the set time. Sleep check skipped by the owner (still unverified on hardware).
 
+## App icon and packages (owner request 2026-12-02)
+
+Owner: the app is fine as it is (0.5 not wanted now). Wanted: a clickable icon that starts
+CHROMA, usable as a normal shortcut; shareable packages; a Windows version. Icon design:
+`eye_icon/Colorful Eye Tear Icon.png`.
+
+- [x] 1. Icon sizes from the owner's design (`packaging/make_icons.py`: Linux PNGs 16–512, `chroma.ico`, app icon)
+- [x] 2. App uses the icon (window, taskbar); works when frozen (watchdog/recover started from the bundled program; default backend x11 when packaged)
+- [x] 3. Linux package: `dist/chroma_0.4.0_amd64.deb` (41 MB) via `packaging/linux/build_deb.sh`; menu entry with icon + "Restore original colours" action; version 0.4.0
+- [x] 4. Tests; bundled program checked on a private Xvfb (selftest, recover, close ×3, SIGTERM). Owner installed 0.4.0 and saw two panel icons (eye + tray dot)
+- [x] 4b. Owner decision "the eye does it all": tray icon removed; "Keep CHROMA running" option; clicking the eye brings a running CHROMA back; right-click entries Pause/Reset/Quit via `$XDG_RUNTIME_DIR/chroma/ctl`; Quit button when keep-running is on. Version 0.4.1, `dist/chroma_0.4.1_amd64.deb`. Tests: 416 passed outside the sandbox (6 skipped inside it: no Unix sockets there); packaged keep-running and close checks PASS on Xvfb
+- [x] 4c. Package renamed (owner): `morphysm-chroma` 0.4.1, Conflicts/Replaces `chroma`, Maintainer Morphysm + account email; doc dir `/usr/share/doc/morphysm-chroma`; output `dist/morphysm-chroma_0.4.1_amd64.deb`. App names unchanged (CHROMA, `chroma`, chroma.desktop). Packaged checks PASS on Xvfb; apt simulation: removes chroma 0.4.0, installs morphysm-chroma (old package is on hold here: unhold first)
+- [ ] 4d. Owner installs and checks. Done (owner, 2026-12-02): morphysm-chroma 0.4.1 installed; right-click on the eye in the Cinnamon panel shows Pause, Reset and Quit. Owner: Quit left the busy cursor spinning > 10 s → fixed in 0.4.2 (ADR-34), `dist/morphysm-chroma_0.4.2_amd64.deb`; tests 419 passed outside the sandbox. Owner: 0.4.2 installed, busy cursor gone after Quit (2026-12-02). Owner then got stuck: X only hid the window (keep running was on, carried over from the tray setting) and no icon was visible to bring it back or quit; asks for a desktop icon at install.
+- [x] 4e. Owner decisions: X always quits (keep-running removed, ADR-35); eye on the desktop at first start of the installed program (ADR-36). Version 0.4.3, `dist/morphysm-chroma_0.4.3_amd64.deb`. Tests 428 passed outside the sandbox; packaged close, desktop-icon and spinner checks PASS on Xvfb
+- [x] 4f. Owner installed 0.4.3 (19:59). The eye on the owner's desktop was put there by my check at 19:55 (HOME not isolated; fixed), not by the install. Owner's first start of 0.4.3 (19:59:47) found that icon and wrote the once-only note, so deleting it and starting again correctly did not bring it back (my test instruction was wrong; I checked the note 22 s before that start). Note removed by me at the owner's test (20:04). Owner confirmed (2026-12-02): after quitting and starting from the menu, the eye appears on the desktop. Owner: the desktop eye only flashed the panel icon for a minimised CHROMA → fixed in 0.4.4 (ADR-37), verified under muffin on Xvfb; `dist/morphysm-chroma_0.4.4_amd64.deb`; tests 432 passed. Owner confirmed 0.4.4 (2026-12-02): the desktop eye brings a minimised CHROMA back; X ends CHROMA and the original colours come back. Done: then X quits; minimise keeps palette and the eye brings it back
+- [x] 4g. Licence (owner): GPL-3.0 → `LICENSE` (GPL-3.0-or-later), Copyright (C) 2026 Morphysm; pyproject, README, package copyright file. Version 0.4.5
+- [ ] 5. Windows: deferred by the owner ("another day", 2026-12-02)
+
 ## Blocked on the owner
 
-1. Approve 0.5 before any 0.5 work starts.
+1. Windows version: decide whether to go ahead (large: new display part, Windows limits strong palettes without an admin setting the SDD forbids, cannot be built or tested on this Linux machine).
+2. Finish the check in step 4d.
+4. 0.5: not wanted now (owner, 2026-12-02).
