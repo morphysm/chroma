@@ -260,13 +260,16 @@ def _chroma_processes(journal_dir) -> list[str]:
     return found
 
 
-def test_closing_the_window_ends_everything(mock_path, mock, baseline, journal_dir, tmp_path):
-    # the last session left Amber on, so the window starts with a filter (DC-2)
+@pytest.mark.parametrize("tray_setting", [False, True], ids=["tray-off", "tray-on-but-no-tray"])
+def test_closing_the_window_ends_everything(mock_path, mock, baseline, journal_dir, tmp_path, tray_setting):
+    # The last session left Amber on, so the window starts with a filter (DC-2).
+    # tray-on-but-no-tray: the setting is on, but this desktop (offscreen) has no system
+    # tray, so closing must still quit.
     config = tmp_path / "config" / "chroma"
     config.mkdir(parents=True)
     (config / "settings-mock.json").write_text(json.dumps(
         {"schema_version": 2, "last_preset": "amber", "strength": 0.6, "dimming": 1.0,
-         "restore_last_filter_on_start": True, "display": "all"}))
+         "restore_last_filter_on_start": True, "display": "all", "tray_enabled": tray_setting}))
     gui = subprocess.Popen([sys.executable, "-c", CLOSE_SCRIPT, str(mock_path), str(journal_dir)],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:

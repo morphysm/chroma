@@ -355,6 +355,123 @@ def test_window_starts_the_way_it_was_left(qapp, spec, journal_dir, mock, baseli
         w.close()
 
 
+# --- 0.4: options, schedule line, tray (owner rule: nothing new unless turned on) -------
+
+
+def _open_with(qapp, spec, journal_dir, **kw):
+    client, controller, window = build(spec, journal_dir, transition_seconds=0, **kw)
+    window.show()
+    controller.start()
+    qapp.processEvents()
+    return client, controller, window
+
+
+def test_nothing_new_is_visible_by_default(ui):
+    controller, w = ui
+    assert w.options_btn.isVisibleTo(w)
+    for hidden in (w.schedule_row, w.resume_filters_btn, w.resume_schedule_btn):
+        assert not hidden.isVisibleTo(w)
+    assert w.tray is not None and not w.tray.active
+
+
+def test_options_dialog_turns_the_schedule_on(qapp, spec, journal_dir, mock, baseline):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    client, controller, w = _open_with(qapp, spec, journal_dir, tray_available=False)
+    controller._now = lambda: datetime(2026, 6, 10, 22, 0, tzinfo=ZoneInfo("Europe/Stockholm"))
+    try:
+        w.open_options()
+        d = w.options_dialog
+        assert not d.schedule_on.isChecked() and not d.rows["evening"][0].isEnabled()
+        assert not d.tray_on.isEnabled()  # no system tray here
+        d.schedule_on.setChecked(True)
+        d.rows["evening"][2].setValue(60)
+        d.accept()
+        qapp.processEvents()
+        assert controller.schedule.enabled and controller.schedule.evening_strength == 0.6
+        assert w.schedule_row.isVisibleTo(w)
+        assert w.schedule_label.text() == "Schedule: Amber now, Daylight at 08:00."
+        assert mock.current_ramp(63) == expected(baseline, get_preset("amber").settings(0.6))[63]
+    finally:
+        controller.shutdown()
+        w.close()
+
+
+def test_options_dialog_refuses_equal_times(ui, qapp):
+    from PySide6.QtCore import QTime
+
+    controller, w = ui
+    w.open_options()
+    d = w.options_dialog
+    d.schedule_on.setChecked(True)
+    d.rows["morning"][0].setTime(QTime(21, 0))
+    d.accept()
+    assert d.error.isVisibleTo(d) and "different times" in d.error.text()
+    assert not controller.schedule.enabled
+    d.reject()
+
+
+def test_reset_with_schedule_shows_resume_schedule(ui, qapp):
+    controller, w = ui
+    controller.set_schedule({"enabled": True})
+    w.reset_btn.click()
+    qapp.processEvents()
+    assert w.schedule_label.text() == "Schedule paused after Reset."
+    assert w.resume_schedule_btn.isVisibleTo(w)
+    w.resume_schedule_btn.click()
+    qapp.processEvents()
+    assert not w.resume_schedule_btn.isVisibleTo(w) and not controller.schedule.paused
+
+
+def test_tray_menu_pause_resume_and_reset(qapp, spec, journal_dir, mock, baseline):
+    client, controller, w = _open_with(qapp, spec, journal_dir, tray_available=True)
+    tray = w.tray
+    try:
+        w.cards["amber"].button.click()
+        tray.pause_action.trigger()
+        qapp.processEvents()
+        assert ramps(mock) == baseline and tray.pause_action.text() == "Resume filters"
+        assert w.resume_filters_btn.isVisibleTo(w)
+        tray.pause_action.trigger()
+        qapp.processEvents()
+        assert ramps(mock) == expected(baseline, get_preset("amber").settings(0.35))
+        tray.reset_action.trigger()
+        qapp.processEvents()
+        assert ramps(mock) == baseline and controller.view().preset_key is None
+        assert not tray.pause_action.isEnabled()  # nothing to pause
+    finally:
+        controller.shutdown()
+        w.close()
+
+
+def test_tray_on_closing_hides_and_quit_ends(qapp, spec, journal_dir, mock, baseline):
+    client, controller, w = _open_with(qapp, spec, journal_dir, tray_available=True)
+    quits = []
+    w.tray._quit_app = lambda: quits.append(1)
+    try:
+        w.cards["amber"].button.click()
+        controller.set_tray_enabled(True)
+        qapp.processEvents()
+        assert w.tray.active and not qapp.quitOnLastWindowClosed()
+        w.close()
+        qapp.processEvents()
+        assert not w.isVisible()  # hidden, not closed
+        assert controller.view().session_state == "ready"  # still running, filter kept
+        assert ramps(mock) == expected(baseline, get_preset("amber").settings(0.35))
+        w.tray.show_action.trigger()
+        assert w.isVisible()
+        w.tray.quit_action.trigger()
+        assert quits == [1]
+        controller.set_tray_enabled(False)  # tray off again: closing quits
+        qapp.processEvents()
+        assert not w.tray.active and qapp.quitOnLastWindowClosed()
+    finally:
+        controller.shutdown()
+        w.close()
+        qapp.setQuitOnLastWindowClosed(True)
+
+
 HIDPI_SCRIPT = r"""
 import os, sys
 from pathlib import Path

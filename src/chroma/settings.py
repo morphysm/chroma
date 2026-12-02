@@ -11,6 +11,10 @@ Schema history: 1 (0.3 development) had ``restore_last_filter_on_start`` default
 false with no way to change it in the window, so a version-1 value is never a user
 choice; version-1 files are read as version 2 with that field set to true.
 
+0.4 added ``tray_enabled`` (default false: closing the window quits) and ``schedule``
+(default off). Both are additive with safe defaults, so the schema stays 2; CHROMA 0.3
+keeps them as unknown keys.
+
 Damaged files are never silently destroyed. An unreadable file is renamed to
 ``settings.json.damaged`` (one copy kept) and defaults are used. A file written by a
 newer CHROMA (higher schema version) is left untouched, and nothing is saved over it.
@@ -39,7 +43,98 @@ MAX_BYTES = 64 * 1024
 ALL_DISPLAYS = "all"
 _KEY_MAX = 512
 _KNOWN = {"schema_version", "last_preset", "strength", "dimming",
-          "restore_last_filter_on_start", "display"}
+          "restore_last_filter_on_start", "display", "tray_enabled", "schedule"}
+_PERIOD_MAX = 64
+
+
+def parse_hhmm(value: Any) -> tuple[int, int]:
+    """"HH:MM" (24-hour) → (hour, minute). Raises ValueError."""
+    if not isinstance(value, str) or len(value) != 5 or value[2] != ":":
+        raise ValueError(f"{value!r} is not a time like 21:00")
+    h, m = value[:2], value[3:]
+    if not (h.isdigit() and m.isdigit()) or not (0 <= int(h) <= 23 and 0 <= int(m) <= 59):
+        raise ValueError(f"{value!r} is not a time like 21:00")
+    return int(h), int(m)
+
+
+@dataclass(frozen=True)
+class ScheduleSettings:
+    """SDD §6: optional, local clock only, default off. Two daily changes."""
+
+    enabled: bool = False
+    morning: str = "08:00"
+    evening: str = "21:00"
+    morning_preset: str = "daylight"
+    evening_preset: str = "amber"
+    morning_strength: float = DEFAULT_STRENGTH
+    evening_strength: float = DEFAULT_STRENGTH
+    # Reset pauses the schedule until the user chooses Resume schedule (SDD §6, A13).
+    paused: bool = False
+    # Start of the schedule period in which the user chose something by hand (ISO
+    # time). That choice lasts until the next scheduled change, also across restarts.
+    override: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled, "morning": self.morning, "evening": self.evening,
+            "morning_preset": self.morning_preset, "evening_preset": self.evening_preset,
+            "morning_strength": self.morning_strength, "evening_strength": self.evening_strength,
+            "paused": self.paused, "override": self.override,
+        }
+
+
+def validate_schedule(raw: Any) -> tuple[ScheduleSettings, list[str]]:
+    """Per-field validation with fallback to defaults. Also used by the options dialog."""
+    d = ScheduleSettings()
+    problems: list[str] = []
+    if not isinstance(raw, Mapping):
+        return d, ["schedule is invalid; using the default (off)"]
+
+    def flag(key: str, default: bool) -> bool:
+        v = raw.get(key, default)
+        if not isinstance(v, bool):
+            problems.append(f"schedule.{key} must be true or false; using {str(default).lower()}")
+            return default
+        return v
+
+    def hhmm(key: str, default: str) -> str:
+        v = raw.get(key, default)
+        try:
+            parse_hhmm(v)
+        except ValueError as exc:
+            problems.append(f"schedule.{key}: {exc}; using {default}")
+            return default
+        return v
+
+    def preset(key: str, default: str) -> str:
+        v = raw.get(key, default)
+        if not isinstance(v, str) or v not in PRESETS or not PRESETS[v].available:
+            problems.append(f"schedule.{key} {v!r} is not an available palette; using {default}")
+            return default
+        return v
+
+    morning, evening = hhmm("morning", d.morning), hhmm("evening", d.evening)
+    if morning == evening:
+        problems.append("schedule: morning and evening must be different times; using 08:00 and 21:00")
+        morning, evening = d.morning, d.evening
+    override = raw.get("override")
+    if override is not None and (not isinstance(override, str) or len(override) > _PERIOD_MAX):
+        problems.append("schedule.override is invalid; ignored")
+        override = None
+    sched = ScheduleSettings(
+        enabled=flag("enabled", d.enabled),
+        morning=morning,
+        evening=evening,
+        morning_preset=preset("morning_preset", d.morning_preset),
+        evening_preset=preset("evening_preset", d.evening_preset),
+        morning_strength=_number(raw, "morning_strength", STRENGTH_MIN, STRENGTH_MAX,
+                                 d.morning_strength, problems, "schedule."),
+        evening_strength=_number(raw, "evening_strength", STRENGTH_MIN, STRENGTH_MAX,
+                                 d.evening_strength, problems, "schedule."),
+        paused=flag("paused", d.paused),
+        override=override,
+    )
+    return sched, problems
 
 
 class SettingsError(ChromaError):
@@ -53,6 +148,8 @@ class Settings:
     dimming: float = 1.0
     restore_last_filter_on_start: bool = True
     display: str = ALL_DISPLAYS  # "all", or a display key (see models.unit_key)
+    tray_enabled: bool = False  # SDD §2: closing hides to the tray only if the user turns this on
+    schedule: ScheduleSettings = field(default_factory=ScheduleSettings)
     # Keys this version does not know, kept so a newer version's data is not lost.
     extra: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -65,6 +162,8 @@ class Settings:
             dimming=self.dimming,
             restore_last_filter_on_start=self.restore_last_filter_on_start,
             display=self.display,
+            tray_enabled=self.tray_enabled,
+            schedule=self.schedule.to_dict(),
         )
         return d
 
@@ -95,10 +194,11 @@ def config_dir(environ: Mapping[str, str] | None = None) -> Path:
     return Path(base) / "chroma"
 
 
-def _number(d: Mapping[str, Any], key: str, lo: float, hi: float, default: float, problems: list[str]) -> float:
+def _number(d: Mapping[str, Any], key: str, lo: float, hi: float, default: float,
+            problems: list[str], prefix: str = "") -> float:
     v = d.get(key, default)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
-        problems.append(f"{key} {v!r} is invalid; using {default}")
+        problems.append(f"{prefix}{key} {v!r} is invalid; using {default}")
         return default
     return float(v)
 
@@ -141,6 +241,12 @@ def parse(raw: bytes) -> LoadResult:
     if not isinstance(display, str) or not display or len(display) > _KEY_MAX:
         problems.append("display is invalid; using all displays")
         display = ALL_DISPLAYS
+    tray = doc.get("tray_enabled", False)
+    if not isinstance(tray, bool):
+        problems.append("tray_enabled must be true or false; using false")
+        tray = False
+    schedule, schedule_problems = validate_schedule(doc.get("schedule", {}))
+    problems += schedule_problems
     extra = {k: v for k, v in doc.items() if k not in _KNOWN}
     settings = Settings(
         last_preset=preset,
@@ -148,6 +254,8 @@ def parse(raw: bytes) -> LoadResult:
         dimming=_number(doc, "dimming", DIMMING_MIN, DIMMING_MAX, d.dimming, problems),
         restore_last_filter_on_start=restore,
         display=display,
+        tray_enabled=tray,
+        schedule=schedule,
         extra=MappingProxyType(extra),
     )
     return LoadResult(settings, tuple(problems), migrated=version < SCHEMA_VERSION)

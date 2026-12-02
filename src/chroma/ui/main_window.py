@@ -170,7 +170,10 @@ class MainWindow(QMainWindow):
         self.retry_btn = QPushButton("Retry recovery")
         self.discard_btn = QPushButton("Discard recovery data")
         self.discard_btn.setAccessibleName("Discard recovery data and keep the current display state")
-        for b in (self.resume_btn, self.retry_btn, self.discard_btn):
+        self.resume_filters_btn = QPushButton("Resume filters")
+        self.resume_filters_btn.setAccessibleName("Resume the paused filters")
+        self.resume_filters_btn.clicked.connect(controller.resume_filters)
+        for b in (self.resume_filters_btn, self.resume_btn, self.retry_btn, self.discard_btn):
             b.setAutoDefault(False)
             b.hide()
             actions.addWidget(b)
@@ -189,7 +192,16 @@ class MainWindow(QMainWindow):
         self.backend_label.setWordWrap(True)
         self.backend_label.setAccessibleName("Display backend")
         self.backend_label.setStyleSheet(f"color:{theme.MUTED};")
-        layout.addWidget(self.backend_label)
+        top = QHBoxLayout()
+        top.addWidget(self.backend_label, 1)
+        # Schedule and tray live behind this one button (owner rule: minimalist).
+        self.options_btn = QPushButton("&Options…")
+        self.options_btn.setAutoDefault(False)
+        self.options_btn.setAccessibleName("Options: schedule and tray")
+        self.options_btn.clicked.connect(self.open_options)
+        top.addWidget(self.options_btn, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(top)
+        self.tray = None  # set by app.build(); see ui/tray.py
 
         self.units_label = QLabel("Applies to: —")
         self.units_label.setWordWrap(True)
@@ -245,6 +257,22 @@ class MainWindow(QMainWindow):
         self.active_label.setAccessibleName("Active palette")
         self.active_label.setStyleSheet("font-weight:600; font-size:105%;")
         layout.addWidget(self.active_label)
+
+        # Only visible when the schedule is on.
+        self.schedule_row = QWidget()
+        sched_layout = QHBoxLayout(self.schedule_row)
+        sched_layout.setContentsMargins(0, 0, 0, 0)
+        self.schedule_label = QLabel()
+        self.schedule_label.setAccessibleName("Schedule")
+        self.schedule_label.setWordWrap(True)
+        self.schedule_label.setStyleSheet(f"color:{theme.MUTED};")
+        self.resume_schedule_btn = QPushButton("Resume schedule")
+        self.resume_schedule_btn.setAutoDefault(False)
+        self.resume_schedule_btn.clicked.connect(controller.resume_schedule)
+        sched_layout.addWidget(self.schedule_label, 1)
+        sched_layout.addWidget(self.resume_schedule_btn)
+        self.schedule_row.hide()
+        layout.addWidget(self.schedule_row)
 
         self.strength, self.strength_value, strength_row = self._slider_row(
             "&Intensity", "Filter intensity", 0, 100,
@@ -343,12 +371,30 @@ class MainWindow(QMainWindow):
         for preset in BUILTIN_PRESETS:
             card = self.cards[preset.key]
             chain += [card.button, card.info_btn]
-        chain += [self.info_panel.close_btn, self.strength, self.dimming, self.reset_btn,
-                  self.resume_btn, self.retry_btn, self.discard_btn]
+        chain += [self.info_panel.close_btn, self.resume_schedule_btn, self.strength, self.dimming,
+                  self.reset_btn, self.options_btn, self.resume_filters_btn, self.resume_btn,
+                  self.retry_btn, self.discard_btn]
         for a, b in zip(chain, chain[1:]):
             self.setTabOrder(a, b)
 
     # -- events ----------------------------------------------------------------------
+
+    def open_options(self) -> None:
+        from chroma.ui.options import OptionsDialog
+
+        available = bool(self.tray and self.tray.available)
+        self.options_dialog = OptionsDialog(self.controller, tray_available=available, parent=self)
+        self.options_dialog.open()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        # Owner rule: closing ends CHROMA, unless the user turned the tray on and the
+        # desktop has one. Then the window only hides; Quit in the tray ends CHROMA.
+        if self.tray is not None and self.tray.active:
+            event.ignore()
+            self.hide()
+            self.tray.window_hidden()
+            return
+        super().closeEvent(event)
 
     def _on_card(self, key: str) -> None:
         self.controller.select_preset(key)
@@ -444,6 +490,10 @@ class MainWindow(QMainWindow):
         self._sync_slider(self.strength, self.strength_value, self._strength_debounce, v.strength)
         self._sync_slider(self.dimming, self.dimming_value, self._dimming_debounce, v.dimming)
 
+        self.schedule_row.setVisible(bool(v.schedule_line))
+        self.schedule_label.setText(v.schedule_line)
+        self.resume_schedule_btn.setVisible("resume_schedule" in v.actions)
+        self.resume_filters_btn.setVisible("resume_filters" in v.actions)
         self.resume_btn.setVisible("resume" in v.actions)
         self.retry_btn.setVisible("retry_recovery" in v.actions)
         self.discard_btn.setVisible("discard_recovery" in v.actions)

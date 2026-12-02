@@ -1,4 +1,4 @@
-# Architecture decisions and SDD deviations — milestones 0.1 to 0.3
+# Architecture decisions and SDD deviations — milestones 0.1 to 0.4
 
 Each entry gives the decision and the reason for it. The SDD itself is unchanged.
 
@@ -336,3 +336,93 @@ choice is "All displays". Watchdog protocol version 2.
     calibration after CHROMA's capture, the next change sees a foreign ramp and
     suspends. That is safe (CHROMA does not fight), but the user has to choose Resume.
 13. Restore at start can only be turned off by editing the settings file (DC-2).
+
+## G. Milestone 0.4 decisions
+
+Owner rules that shaped 0.4: keep the window minimalist (nothing new is visible until
+turned on), and closing the window ends CHROMA completely unless the user turns the
+tray on.
+
+**ADR-23: Options dialog.** Schedule and tray are set in one dialog behind a single
+"Options…" button. The main window shows a schedule line (and "Resume schedule") only
+while the schedule is on, and "Resume filters" only while filters are paused. With one
+monitor and nothing turned on, the window is 0.3's plus that button.
+
+**ADR-24: Tray (SDD §2).** Off by default (`tray_enabled: false`). When it is on and
+the desktop has a system tray: an icon in the palette's colour (grey when nothing is
+applied or filters are paused), with Show CHROMA, Pause/Resume filters, Reset to
+original colours and Quit CHROMA. Closing the window then only hides it, and the
+first time per run the icon says where CHROMA went. `quitOnLastWindowClosed` follows
+the tray, so closing a menu or dialog never ends a hidden CHROMA. Quit takes the
+normal path: original colours restored, watchdog gone. Without a system tray the
+option is greyed out and closing always quits, even if the file says otherwise.
+
+**ADR-25: Pause filters.** The displays fade to their original colours; the choice is
+kept and is not saved as "no palette". Resume filters, or choosing a palette, brings
+it back. Reset ends a pause. A pause is not remembered across restarts.
+
+**ADR-26: Schedule (SDD §6, A12, A13).** `scheduler.py` is pure time arithmetic:
+- Two daily changes by the local wall clock, each with a palette and an intensity.
+  The active period is the one whose change most recently happened, so any two
+  different times work, including overnight.
+- A change happens at the first moment the clock shows its time or later: at the end
+  of a daylight-saving gap, and only the first time when an hour repeats. All
+  comparisons are in UTC. (Python compares two times of one zone by their clock face,
+  which got the repeated hour wrong; a test caught it.)
+- A period is identified by its UTC start. The controller applies a period once; the
+  2 s heartbeat compares the current period with the last one seen. Waking up after
+  days, or the clock being changed, applies only what is current now, once.
+- A palette, intensity or dimming chosen by hand while the schedule is on lasts until
+  the next change. It is stored as that period's identity, so it also survives a
+  restart within the same period.
+- Reset pauses the schedule (saved) until Resume schedule.
+- At start with the schedule on, the schedule decides, unless the user chose by hand
+  in the same period (then DC-2 restores that choice) or the schedule is paused.
+- The time zone is read from `$TZ` or `/etc/localtime`, with its daylight-saving rules,
+  and re-read every 10 minutes.
+
+**ADR-27: Another program changing the colours is noticed within 2 s (SDD §5, A09).**
+While CHROMA has a filter on, the watchdog's 2 s check also reads each owned display's
+ramp. If it is not what CHROMA wrote, CHROMA gives up that display (it never writes
+back), suspends, and raises the epoch so the window shows why at the next heartbeat.
+With no filter on, the check reads no ramps at all (tested: 50 checks, zero reads).
+Verified with the X11 backend on a private Xvfb: quiet for 12 s with Amber on,
+`xrandr --gamma` noticed within 2.5 s, nothing written back, Reset left the other
+ramp alone.
+
+**ADR-28: Waking from sleep.** The watchdog compares `CLOCK_BOOTTIME − CLOCK_MONOTONIC`
+(time spent suspended) at each check. If it grew by more than 1 s and an owned display
+shows exactly its captured original, the system reset the colours during sleep: CHROMA
+puts its filter back, verified, without a message. Anything else after sleep is
+treated as another program (ADR-27). A click right after waking, before the check, is
+not mistaken for another program either. The heartbeat timeout uses the monotonic
+clock, which stops during sleep, so waking up never looks like a crashed window.
+
+**ADR-29: Naming the likely other program.** `coexistence.py` looks, read-only, for
+running Redshift, Gammastep and f.lux processes, and at the desktop's Night Light
+switch (Cinnamon and GNOME, via `gsettings get`). A running program is mentioned at
+start; Night Light that is only switched on is mentioned only when the colours
+actually change under CHROMA. CHROMA never stops or reconfigures another program.
+
+| # | SDD | 0.4 implementation | Why |
+|---|---|---|---|
+| D27 | §6 "morning and evening times, preset and strength" | Each change has its own palette and intensity; a scheduled change sets software dimming to 100 % | So "Daylight in the morning" really means the normal screen; dimming chosen by hand still lasts until the next change |
+| D28 | §5 "emergency tray Reset" | The tray (and its Reset) exists only when the user turns the tray on | Owner rules (minimalism; closing quits). With the tray off the window is always open, so Reset (Ctrl+R) is always reachable, and `chroma recover` remains |
+| D29 | §6 "re-evaluate on resume, clock changes and DST" | Re-evaluated every 2 s against the wall clock instead of subscribing to system events | Covers all three cases with one rule; deterministic and testable with a fake clock; a change is at most 2 s late |
+| D30 | §5 detect "colord or similar" | colord is not treated as a conflicting controller | It loads a calibration once at login, which CHROMA captures as the original; if it changes the ramp later, ADR-27 catches it like any other program |
+| D31 | §6 scheduling | The schedule only works while CHROMA runs; there is no start at login | Autostart belongs with the desktop launcher (1.0). Turning the tray on lets the window be closed without stopping the schedule |
+| D32 | ADR-22 epoch | The epoch now also changes when the watchdog suspends because of another program, or cannot put a filter back after sleep | One cheap signal for "the owner did something on its own" |
+
+### Unresolved in 0.4
+
+14. Tray checked by the owner on the real Cinnamon panel (2026-12-02): the icon appears,
+    clicking it brings the hidden window back, Pause/Resume filters work, and Quit
+    restores the original colours with no process left. Automated tray tests still
+    drive the menu directly; the test displays have no system tray.
+15. Sleep and wake have not been tested on real hardware. Whether this X server keeps
+    the ramps across suspend is unknown; both cases are handled and tested on the mock.
+16. Night Light is only named on Cinnamon and GNOME; other desktops get the general
+    message.
+17. A second `chroma` started while one runs (for example hidden in the tray) shows
+    "CHROMA is already running"; it does not bring the first window forward.
+

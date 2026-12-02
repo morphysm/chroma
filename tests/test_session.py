@@ -505,3 +505,129 @@ def test_poll_kept_display_reset_to_original_by_someone_else(opened, mock, basel
     mock.set_topology(mock.outputs() + [PLUG])
     assert opened.poll_topology()
     assert opened.state == "ready" and opened.status()["applied"] == [63]
+
+
+# --- 0.4: another program changes the colours; the computer sleeps ---------------------
+
+
+class Sleep:
+    """Fake time_asleep(): how long the computer has been suspended in total."""
+
+    def __init__(self):
+        self.total = 0.0
+
+    def __call__(self) -> float:
+        return self.total
+
+
+@pytest.fixture
+def sleep():
+    return Sleep()
+
+
+@pytest.fixture
+def sleepy(mock, journal_dir, sleep):
+    s = OwnerSession(mock, journal_dir, supervised=True, asleep=sleep)
+    assert s.open().state == "ready"
+    yield s
+    if s.lock is not None:
+        s.close(restore=False)
+
+
+def test_a09_poll_notices_another_program_without_waiting_for_a_click(opened, mock, baseline):
+    opened.apply_filter(AMBER)
+    epoch = opened.epoch
+    night_light = compute_ramp(baseline[63], get_preset("warm_ivory").settings(0.9))
+    mock.set_ramp_externally(63, night_light)
+    n = mock.write_count()
+    assert opened.poll() is True
+    assert mock.write_count() == n  # never fights back
+    assert opened.state == "suspended" and opened.suspend_reason == "external_change"
+    assert opened.epoch == epoch + 1 and opened.last_event["level"] == "warning"
+    assert "Another program" in opened.last_event["message"]
+    rep = opened.restore_all()  # Reset: only CHROMA's own display goes back
+    assert rep.restored == [64] and mock.current_ramp(63) == night_light
+
+
+def test_poll_without_a_filter_reads_no_ramps(opened, mock):
+    reads, writes = mock.read_count(), mock.write_count()
+    for _ in range(50):
+        assert opened.poll() is False
+    assert (mock.read_count(), mock.write_count()) == (reads, writes)
+
+
+def test_poll_with_filter_unchanged_only_reads(opened, mock):
+    opened.apply_filter(AMBER)
+    writes, epoch = mock.write_count(), opened.epoch
+    for _ in range(20):
+        assert opened.poll() is False
+    assert mock.write_count() == writes and opened.epoch == epoch and opened.state == "ready"
+
+
+def test_wake_from_sleep_puts_the_filter_back_quietly(sleepy, mock, baseline, sleep):
+    sleepy.apply_filter(AMBER)
+    amber63 = mock.current_ramp(63)
+    mock.set_ramp_externally(63, baseline[63])  # the system reset the colours while asleep
+    sleep.total += 3600
+    epoch = sleepy.epoch
+    assert sleepy.poll() is False  # nothing for the window to do
+    assert mock.current_ramp(63) == amber63 and sleepy.state == "ready" and sleepy.epoch == epoch
+    sleepy.restore_all()
+    assert ramps(mock) == baseline
+
+
+def test_original_colours_without_sleep_mean_another_program(sleepy, mock, baseline):
+    sleepy.apply_filter(AMBER)
+    mock.set_ramp_externally(63, baseline[63])
+    assert sleepy.poll() is True
+    assert sleepy.state == "suspended" and mock.current_ramp(63) == baseline[63]
+
+
+def test_wake_with_a_different_ramp_suspends(sleepy, mock, sleep):
+    sleepy.apply_filter(AMBER)
+    mock.set_ramp_externally(63, GammaRamp.linear(1024))
+    sleep.total += 60
+    assert sleepy.poll() is True and sleepy.state == "suspended"
+    assert mock.current_ramp(63) == GammaRamp.linear(1024)
+
+
+def test_wake_reset_on_one_display_and_other_program_on_another(sleepy, mock, baseline, sleep):
+    sleepy.apply_filter(AMBER)
+    mock.set_ramp_externally(63, baseline[63])
+    other = calibrated_ramp(256)
+    mock.set_ramp_externally(64, other)
+    sleep.total += 60
+    writes = mock.write_count()
+    assert sleepy.poll() is True and sleepy.state == "suspended"
+    assert mock.write_count() == writes
+    rep = sleepy.restore_all()
+    # neither display is CHROMA's any more: 63 shows its original, 64 the other program's
+    assert rep.restored == [] and rep.failed == {}
+    assert mock.current_ramp(63) == baseline[63]
+    assert mock.current_ramp(64) == other and not sleepy.store.exists()
+
+
+def test_click_right_after_waking_is_not_mistaken_for_another_program(sleepy, mock, baseline, sleep):
+    sleepy.apply_filter(AMBER)
+    mock.set_ramp_externally(63, baseline[63])
+    mock.set_ramp_externally(64, baseline[64])
+    sleep.total += 60
+    sleepy.apply_filter(RED)  # before the 2 s check ran
+    assert sleepy.state == "ready"
+    assert mock.current_ramp(63) == compute_ramp(baseline[63], RED)
+
+
+def test_failure_to_put_the_filter_back_after_sleep_suspends(sleepy, mock, baseline, sleep):
+    sleepy.apply_filter(AMBER)
+    mock.set_ramp_externally(63, baseline[63])
+    mock.inject_apply_failure(63)
+    sleep.total += 60
+    assert sleepy.poll() is True
+    assert sleepy.state == "suspended" and "woke up" in sleepy.message
+
+
+def test_short_scheduling_hiccup_is_not_sleep(sleepy, mock, baseline, sleep):
+    sleepy.apply_filter(AMBER)
+    mock.set_ramp_externally(63, baseline[63])
+    sleep.total += 0.5  # below the threshold
+    assert sleepy.poll() is True and sleepy.state == "suspended"

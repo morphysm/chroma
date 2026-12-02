@@ -106,11 +106,11 @@ def test_newer_schema_is_never_overwritten(store):
 
 
 def test_unknown_keys_are_preserved(store):
-    write(store, {"schema_version": SCHEMA_VERSION, "strength": 0.5, "tray_enabled": True})
+    write(store, {"schema_version": SCHEMA_VERSION, "strength": 0.5, "from_the_future": [1]})
     s = store.load().settings
     store.save(s.with_(strength=0.6))
     doc = json.loads(store.path.read_text())
-    assert doc["tray_enabled"] is True and doc["strength"] == 0.6
+    assert doc["from_the_future"] == [1] and doc["strength"] == 0.6
 
 
 def test_oversized_file_rejected(store):
@@ -152,7 +152,7 @@ def test_settings_contain_no_runtime_or_recovery_state(store):
     store.save(Settings(last_preset="amber"))
     keys = set(json.loads(store.path.read_text()))
     assert keys == {"schema_version", "last_preset", "strength", "dimming",
-                    "restore_last_filter_on_start", "display"}
+                    "restore_last_filter_on_start", "display", "tray_enabled", "schedule"}
 
 
 def test_version_1_files_are_migrated_to_restore_at_start(store):
@@ -176,3 +176,66 @@ def test_mock_backend_has_its_own_settings_file(tmp_path):
     env = {"XDG_CONFIG_HOME": str(tmp_path)}
     assert settings_path_for("x11", env) == tmp_path / "chroma" / "settings.json"
     assert settings_path_for("mock", env) == tmp_path / "chroma" / "settings-mock.json"
+
+
+# --- 0.4: tray and schedule -----------------------------------------------------------
+
+from chroma.settings import ScheduleSettings, parse_hhmm, validate_schedule  # noqa: E402
+
+
+def test_tray_and_schedule_default_off(store):
+    s = store.load().settings
+    assert s.tray_enabled is False  # owner rule: closing the window quits
+    assert s.schedule == ScheduleSettings() and s.schedule.enabled is False  # SDD §6
+    assert (s.schedule.morning, s.schedule.morning_preset) == ("08:00", "daylight")
+    assert (s.schedule.evening, s.schedule.evening_preset) == ("21:00", "amber")
+
+
+def test_schedule_round_trip(store):
+    sched = ScheduleSettings(enabled=True, morning="07:30", evening="22:15", evening_preset="deep_red",
+                             evening_strength=0.8, paused=True, override="2026-12-02T21:00:00+01:00")
+    store.save(Settings(tray_enabled=True, schedule=sched))
+    again = SettingsStore(store.path).load()
+    assert again.problems == () and again.settings.schedule == sched and again.settings.tray_enabled
+
+
+def test_0_3_file_without_new_keys_loads_cleanly(store):
+    write(store, {"schema_version": 2, "last_preset": "amber", "strength": 0.6, "dimming": 1.0,
+                  "restore_last_filter_on_start": True, "display": "all"})
+    r = store.load()
+    assert r.problems == () and r.settings.schedule == ScheduleSettings() and not r.settings.tray_enabled
+
+
+@pytest.mark.parametrize("field, value", [
+    ("morning", "8:00"), ("morning", "24:00"), ("evening", "21:60"), ("evening", 2100),
+    ("morning_preset", "monochrome"), ("evening_preset", "nope"), ("evening_strength", 2),
+    ("enabled", "yes"), ("paused", 1), ("override", 5),
+])
+def test_invalid_schedule_fields_fall_back_one_by_one(field, value):
+    raw = {"enabled": True, "evening_preset": "violet", field: value}
+    sched, problems = validate_schedule(raw)
+    assert problems and field in problems[0]
+    assert getattr(sched, field) == getattr(ScheduleSettings(), field)
+    if field != "enabled":
+        assert sched.enabled is True
+    if field != "evening_preset":
+        assert sched.evening_preset == "violet"
+
+
+def test_same_morning_and_evening_time_rejected():
+    sched, problems = validate_schedule({"morning": "09:00", "evening": "09:00"})
+    assert problems and (sched.morning, sched.evening) == ("08:00", "21:00")
+
+
+def test_invalid_tray_value_falls_back(store):
+    write(store, {"schema_version": 2, "tray_enabled": "on", "schedule": "x"})
+    r = store.load()
+    assert not r.settings.tray_enabled and r.settings.schedule == ScheduleSettings()
+    assert len(r.problems) == 2
+
+
+def test_parse_hhmm():
+    assert parse_hhmm("00:00") == (0, 0) and parse_hhmm("23:59") == (23, 59)
+    for bad in ("7:00", "07:0", "ab:cd", "-1:00", "12:00:00", None):
+        with pytest.raises(ValueError):
+            parse_hhmm(bad)

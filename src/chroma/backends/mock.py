@@ -204,6 +204,10 @@ class MockBackend:
         with self._locked() as st:
             return _dec(st["ramps"][str(crtc_id)])
 
+    def read_count(self) -> int:
+        with self._locked() as st:
+            return int(st.get("read_count", 0))
+
     def set_ramp_externally(self, crtc_id: int, ramp: GammaRamp) -> None:
         """Simulate another gamma controller (Night Light, Redshift, colord...)."""
         with self._locked() as st:

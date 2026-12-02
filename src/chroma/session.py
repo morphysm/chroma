@@ -17,10 +17,12 @@ process (``chroma.watchdog``); tests also drive it in-process with the mock back
 
 from __future__ import annotations
 
+import logging
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Protocol
+from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from chroma.models import (
     BackendUnavailable,
@@ -137,8 +139,23 @@ class SessionAPI(Protocol):
     def close(self, restore: bool = True) -> RestoreReport | None: ...
 
 
+log = logging.getLogger("chroma.session")
+
+SLEEP_JUMP = 1.0  # seconds of suspend that count as "the computer was asleep"
+
+
+def time_asleep() -> float:
+    """Total time the computer has spent suspended since boot (Linux: CLOCK_BOOTTIME
+    counts suspend, CLOCK_MONOTONIC does not). 0.0 where unavailable."""
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
+    except (AttributeError, OSError):
+        return 0.0
+
+
 class OwnerSession:
-    def __init__(self, backend, journal_dir: Path | str, *, supervised: bool):
+    def __init__(self, backend, journal_dir: Path | str, *, supervised: bool,
+                 asleep: Callable[[], float] = time_asleep):
         self.backend = backend
         self.journal_dir = Path(journal_dir)
         self.supervised = supervised
@@ -160,6 +177,10 @@ class OwnerSession:
         # Requests carrying an older epoch are refused (stale targets).
         self.epoch = 0
         self.last_event: dict[str, Any] | None = None
+        # Sleep detection (0.4): a jump in time_asleep() means the computer was suspended.
+        self._asleep = asleep
+        self._asleep_seen = asleep()
+        self._slept = False  # woke up since owned ramps were last checked
 
     # ------------------------------------------------------------------ open
 
@@ -178,7 +199,11 @@ class OwnerSession:
         if not self.lock.acquire():
             pid = self.lock.live_owner_pid()
             self.lock = None
-            raise SessionLocked(f"another CHROMA owner is running (pid {pid})", {"pid": pid})
+            raise SessionLocked(
+                f"CHROMA is already running (process {pid}). Use its window, or its tray icon "
+                "if the tray is turned on; choose Quit there to stop it.",
+                {"pid": pid},
+            )
         return self._resolve_and_capture(action="auto")
 
     def resolve_stale(self, action: str) -> OpenReport:
@@ -268,8 +293,9 @@ class OwnerSession:
         return self._baselines[crtc_id]
 
     def ping(self) -> int:
-        """Liveness check. Returns the display epoch so a client can notice changes
-        the owner handled on its own (topology polling) without a heavier call."""
+        """Liveness check. Returns the epoch so a client can notice what the owner
+        handled on its own (display changes, another program changing the colours)
+        without a heavier call."""
         return self.epoch
 
     def status(self) -> dict[str, Any]:
@@ -344,11 +370,12 @@ class OwnerSession:
         self._check_topology()
 
         # Verify every target still shows what we last left there.
+        self._note_sleep()
         current: dict[int, GammaRamp] = {}
         for crtc in sorted(ramps):
             cur = self.backend.capture(self._units[crtc].representative()).ramp
             expected = self._applied.get(crtc, self._baselines[crtc])
-            if cur != expected:
+            if cur != expected and not (self._slept and cur == self._baselines[crtc]):
                 self._on_external_change([crtc])
                 raise ExternalChangeDetected(self.message, {"crtcs": [crtc]})
             current[crtc] = cur
@@ -481,6 +508,74 @@ class OwnerSession:
         if topology_token(outputs) != self._topology:
             rep = self._handle_topology_change(outputs)
             raise TopologyChanged(self.message, rep.to_dict())
+
+    def poll(self) -> bool:
+        """The watchdog's periodic, read-only check (every 2 s).
+
+        1. Display topology (``poll_topology``).
+        2. Only while CHROMA has a filter on: is every owned display still showing what
+           CHROMA put there? If another program changed it, suspend at once (A09)
+           instead of waiting for the next click. If the computer just woke up and the
+           system had put the original ramp back, put the filter back (silently).
+        Returns True if the GUI should refresh (the epoch changed).
+        """
+        self._note_sleep()
+        if self.poll_topology():
+            return True
+        if self.state != READY or not self._applied:
+            self._slept = False
+            return False
+        return self._check_owned()
+
+    def _note_sleep(self) -> None:
+        seen = self._asleep()
+        if seen - self._asleep_seen > SLEEP_JUMP:
+            self._slept = True
+            log.info("woke from sleep (%.0f s asleep)", seen - self._asleep_seen)
+        self._asleep_seen = seen
+
+    def _check_owned(self) -> bool:
+        reset: list[int] = []
+        foreign: list[int] = []
+        for crtc, ours in sorted(self._applied.items()):
+            unit = self._units.get(crtc)
+            if unit is None:
+                continue
+            try:
+                cur = self.backend.capture(unit.representative()).ramp
+            except ChromaError:
+                return False  # the next topology check sorts it out
+            if cur == ours:
+                continue
+            if self._slept and cur == self._baselines[crtc]:
+                reset.append(crtc)
+            else:
+                foreign.append(crtc)
+        self._slept = False
+        if foreign:
+            for crtc in reset:  # already showing the original: nothing left to restore
+                self._applied.pop(crtc, None)
+            self._on_external_change(foreign)
+            self.epoch += 1
+            self._event("warning")
+            return True
+        for crtc in reset:
+            unit = self._units[crtc]
+            try:
+                self.backend.apply(unit.representative(), self._applied[crtc])
+                if self.backend.capture(unit.representative()).ramp != self._applied[crtc]:
+                    raise ApplyFailed("read-back differs")
+            except ChromaError as exc:
+                self._suspend(
+                    SUSPEND_UNCERTAIN,
+                    f"After the computer woke up, CHROMA could not put its filter back ({exc}). "
+                    "Press Reset, or run `chroma recover` from a terminal.",
+                )
+                self.epoch += 1
+                self._event("warning")
+                return True
+            log.info("CRTC %s: the system reset the colours during sleep; filter put back", crtc)
+        return False
 
     def poll_topology(self) -> bool:
         """Read-only topology check, called periodically by the watchdog.

@@ -4,7 +4,7 @@ Offline desktop colour filter for Linux Mint / Cinnamon on X11. It changes CRTC 
 ramps only. It never touches hardware brightness, DDC/CI or backlight, and it needs no
 network, account or root. **Not a medical device.**
 
-Status: **milestone 0.3 (personalization)**. Design: [`CHROMA_SDD.md`](CHROMA_SDD.md).
+Status: **milestone 0.4 (automation)**. Design: [`CHROMA_SDD.md`](CHROMA_SDD.md).
 Decisions and deviations from the SDD: [`docs/DECISIONS.md`](docs/DECISIONS.md).
 Test results: [`docs/MILESTONE_0.1_REPORT.md`](docs/MILESTONE_0.1_REPORT.md),
 [`docs/MILESTONE_0.2_REPORT.md`](docs/MILESTONE_0.2_REPORT.md),
@@ -34,7 +34,14 @@ Milestone 0.3, personalization (custom palettes were removed from the design by 
 - "Apply to: All displays / one display", shown only when two or more displays are connected
 - monitors plugged in or out while CHROMA runs are noticed within about 2 s, with the same safety rules as at startup
 
-Not yet: tray and scheduler (0.4).
+Milestone 0.4, automation (all off until turned on under **Options…**):
+
+- schedule: a morning and an evening palette by your computer's clock (default when turned on: Daylight at 08:00, Amber at 21:00); choosing a palette yourself lasts until the next change; Reset pauses the schedule
+- tray icon (Show, Pause filters, Reset, Quit): only when turned on; then closing the window hides it. Off (the default), closing the window quits CHROMA and restores the original colours
+- another program changing the colours (Night Light, Redshift, …) is noticed within about 2 s while a filter is on; CHROMA pauses itself, names the likely program, and never fights it
+- after the computer wakes from sleep, a filter the system had reset is put back quietly
+
+Not yet: accessibility review, resource profiling on the target desktop, grayscale feasibility (0.5).
 
 ## Install (development)
 
@@ -100,11 +107,12 @@ away. The journal and `chroma recover` remain for that case.
 - Physical testing so far: one monitor (HDMI, 1024-entry ramp, no calibration loaded) passed `chroma selftest` with the 0.1 code. The owner ran the 0.2 window on that monitor and reports smooth fades; the automated 0.2 checks ran on the mock backend and a private Xvfb. Calibrated displays, several monitors and real mirroring have been tested on the mock backend only.
 - Screenshots and remote-desktop streams may not show gamma changes.
 - Software dimming lowers tonal precision and does not reduce backlight power.
-- The palette descriptions are the design document's draft text; their references have not been verified yet (SDD §11).
+- The palette texts were rewritten with the owner (docs/PALETTE_TEXTS.md); their references have not been verified yet (SDD §11).
 - Plugging monitors in and out has been tested on the mock backend only.
 - Starting the way you left it has no switch in the window; `"restore_last_filter_on_start": false` in the settings file turns it off.
 - Monochrome is unavailable, because gamma ramps cannot mix channels.
-- In 0.1, CHROMA notices another colour tool (Night Light, Redshift, colord) only when it next applies a filter or resets. It then suspends instead of fighting. Continuous detection is milestone 0.4.
+- The schedule only works while CHROMA is running; CHROMA does not start by itself at login yet.
+- The tray and waking from sleep have not been tested on the physical desktop yet (no tray and no sleep in the test display).
 
 ## Tests
 

@@ -26,7 +26,7 @@ from chroma.session import OwnerSession  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def isolated_env(tmp_path, monkeypatch):
+def isolated_env(tmp_path, monkeypatch, request):
     rt = tmp_path / "runtime"
     rt.mkdir(mode=0o700)
     os.chmod(rt, 0o700)
@@ -35,6 +35,13 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    # Never read the real machine's /proc or desktop settings in tests (test_coexistence
+    # tests these functions themselves, on fake inputs).
+    if request.module.__name__.rsplit(".", 1)[-1] != "test_coexistence":
+        from chroma import coexistence
+
+        monkeypatch.setattr(coexistence, "running_tools", lambda *a, **k: [])
+        monkeypatch.setattr(coexistence, "night_light_on", lambda *a, **k: False)
     yield
 
 

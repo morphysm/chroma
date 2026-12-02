@@ -4,7 +4,7 @@ Source of truth for task state. Design: CHROMA_SDD.md.
 
 ## Current state (2026-12-02)
 
-- Milestone 0.1 committed (`10bd678`). Milestone 0.2 committed (`909b636`); the owner ran it on the physical monitor and reports the fades look smooth. Milestone 0.3 committed (`c0f5f6d`); the owner confirmed restore at start and the new palette texts work on the physical monitor (2026-12-02). Tests: 330 passed, 3 skipped (the skipped ones are opt-in Xvfb tests, which pass when run: 3/3).
+- Milestone 0.1 committed (`10bd678`). Milestone 0.2 committed (`909b636`); the owner ran it on the physical monitor and reports the fades look smooth. Milestone 0.3 committed (`c0f5f6d`); the owner confirmed restore at start and the new palette texts work on the physical monitor (2026-12-02). Close test committed (`49973f2`). Milestone 0.4 committed on top (owner approved 2026-12-02); the owner checked the tray and the schedule on the physical desktop. Tests: 405 passed, 3 skipped (the skipped ones are opt-in Xvfb tests, which pass when run: 3/3).
 - Default backend is mock. The X11 backend passed on a private Xvfb, and the owner ran `selftest` on the physical monitor (HDMI-1, C34H89x): both the reset and crash phases restored the original ramp byte for byte. That is one monitor with no calibration loaded.
 - Owner run on the real machine (2026-12-02): pytest 208 passed / 3 skipped; mock GUI started and closed with no error; `probe --backend x11` gave CRTC 62, HDMI-1 (C34H89x), gamma size 1024, linear (no calibration loaded). The first selftest attempt aborted with nothing changed, because the owner typed `y`; the prompt now asks for the whole word YES and echoes the answer. The second attempt gave `SELFTEST PASS`.
 - Milestone 0.1 committed on `main` as the first commit (approved by the owner, 2026-12-02). No remote; nothing pushed.
@@ -46,6 +46,21 @@ Owner: the info texts read as if the app were useless (mostly disclaimers; posit
 - [x] Owner review: approved; Forest Green keeps one neutral sentence on migraine/pain studies
 - [x] DC-3 in DECISIONS, palette_info.json schema 2, card subtitles, info panel layout, test_info (verbatim from PALETTE_TEXTS.md + forbidden-claims check). Tests: 330 passed, 3 skipped
 
+## Milestone 0.4 (approved by the owner 2026-12-02) — done, committed
+
+Scope (SDD §9): tray, opt-in scheduler, suspend/resume, coexistence. Owner rules: minimalist (new
+things hidden until turned on); closing the window ends CHROMA unless the owner turns the tray on.
+
+- [x] 1. Settings: `tray_enabled` (off), `schedule` (off; Daylight 08:00, Amber 21:00, 35 %; paused; manual-choice marker). Additive, schema stays 2
+- [x] 2. `scheduler.py` (pure): morning/evening by local clock, overnight, DST gap → first moment after it, DST repeat → first occurrence only, next change
+- [x] 3. Session/watchdog: while a filter is on, check owned ramps every 2 s (read-only) → another program changed them → suspend + tell the GUI (A09 without waiting for the next click); sleep detected (CLOCK_BOOTTIME − CLOCK_MONOTONIC) and the system reset a ramp to the original → put the filter back, anything else → suspend
+- [x] 4. `coexistence.py`: Redshift / Gammastep / f.lux running, Cinnamon/GNOME Night Light on (read-only) → named in warnings; never stops other programs
+- [x] 5. Controller: schedule (transitions via the 2 s heartbeat, once per transition, manual choice lasts until the next transition, Reset pauses the schedule (A13), Resume schedule, start-up rule), Pause/Resume filters
+- [x] 6. UI: one small "Options" button → dialog (schedule, tray); schedule line only when the schedule is on; tray icon only when turned on (Show, Pause filters, Reset, Quit); closing hides only when the tray is on and available
+- [x] 7. Tests (A09, A12, A13, tray/close, sleep), full suite, Xvfb, docs (DECISIONS G, MILESTONE_0.4_REPORT, README), owner test steps. Tests: 405 passed, 3 skipped
+
+Owner check on the physical desktop (2026-12-02): the tray icon appears on the Cinnamon panel; after closing the window, clicking the icon brings it back. Pause filters and Resume filters from the tray menu work. Quit CHROMA from the tray restores the original colours and leaves no process (pgrep empty). The schedule applied the evening palette by itself at the set time. Sleep check skipped by the owner (still unverified on hardware).
+
 ## Blocked on the owner
 
-1. Approve 0.4 (tray, scheduler, suspend/resume, coexistence) before any 0.4 work starts.
+1. Approve 0.5 before any 0.5 work starts.

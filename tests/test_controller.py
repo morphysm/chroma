@@ -579,3 +579,249 @@ def test_fade_retargets_after_display_change(session, mock, baseline):
     assert mock.current_ramp(63) == compute_ramp(baseline[63], amber)
     assert mock.current_ramp(65) == compute_ramp(new65, amber)
     c.shutdown()
+
+
+# --- 0.4: schedule (SDD §6, A12, A13), pause, other programs ----------------------------
+
+from datetime import datetime, timedelta  # noqa: E402
+
+from chroma.settings import ScheduleSettings  # noqa: E402
+
+zoneinfo = pytest.importorskip("zoneinfo")
+STO = zoneinfo.ZoneInfo("Europe/Stockholm")
+ON = ScheduleSettings(enabled=True)  # Daylight 08:00, Amber 21:00, 35 %
+
+
+class Now:
+    def __init__(self, *args):
+        self.t = datetime(*args, tzinfo=STO)
+
+    def __call__(self):
+        return self.t
+
+    def set(self, *args):
+        self.t = datetime(*args, tzinfo=STO)
+
+    def advance(self, **kw):
+        self.t += timedelta(**kw)
+
+
+def amber(baseline, crtc=63, strength=0.35):
+    return compute_ramp(baseline[crtc], get_preset("amber").settings(strength))
+
+
+def sched(session, store, now, **kw):
+    return make(session, store, now=now, **kw)
+
+
+def test_schedule_off_by_default_does_nothing(session, store, mock):
+    now = Now(2026, 6, 10, 22, 0)
+    c = sched(session, store, now)
+    for _ in range(10):
+        now.advance(hours=3)
+        c.heartbeat()
+    assert mock.write_count() == 0 and c.view().schedule_line == ""
+
+
+def test_turning_the_schedule_on_applies_it_now(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 22, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    v = c.view()
+    assert v.preset_key == "amber" and v.message == "Schedule (evening): Amber at 35%."
+    assert v.schedule_line == "Schedule: Amber now, Daylight at 08:00."
+    assert mock.current_ramp(63) == amber(baseline)
+    assert store.load().settings.schedule.enabled
+
+
+def test_scheduled_change_happens_once(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 20, 59)
+    c = sched(session, store, now)
+    c.set_schedule(ON)  # morning period: Daylight = original colours
+    assert ramps(mock) == baseline
+    now.set(2026, 6, 10, 21, 0, 1)
+    c.heartbeat()
+    assert mock.current_ramp(63) == amber(baseline)
+    writes = mock.write_count()
+    for _ in range(50):
+        now.advance(seconds=2)
+        c.heartbeat()
+    assert mock.write_count() == writes  # no duplicate transition
+
+
+def test_choice_by_hand_lasts_until_the_next_change(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 22, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    c.select_preset("violet")
+    v = c.view()
+    assert v.schedule_line == "Schedule: your own choice until 08:00, then Daylight."
+    assert "resume_schedule" in v.actions
+    now.set(2026, 6, 11, 7, 59)
+    c.heartbeat()
+    assert c.view().preset_key == "violet"
+    now.set(2026, 6, 11, 8, 0)
+    c.heartbeat()
+    assert c.view().preset_key == "daylight" and ramps(mock) == baseline
+    assert store.load().settings.schedule.override is None
+
+
+def test_a13_reset_pauses_the_schedule(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 22, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    c.reset()
+    v = c.view()
+    assert ramps(mock) == baseline and v.preset_key is None
+    assert "schedule is paused" in v.message and v.schedule_line == "Schedule paused after Reset."
+    assert "resume_schedule" in v.actions
+    writes = mock.write_count()
+    for hour in (8, 21):  # two scheduled changes pass
+        now.set(2026, 6, 11, hour, 0)
+        c.heartbeat()
+    assert mock.write_count() == writes and ramps(mock) == baseline
+    assert c.resume_schedule()
+    assert mock.current_ramp(63) == amber(baseline) and c.view().schedule_line.startswith("Schedule: Amber now")
+
+
+def test_waking_up_days_later_applies_only_the_current_period(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 22, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    writes = mock.write_count()
+    now.set(2026, 6, 13, 9, 0)  # the computer slept for three days
+    c.heartbeat()
+    assert c.view().preset_key == "daylight" and ramps(mock) == baseline
+    assert mock.write_count() == writes + 2  # one change, one write per display
+
+
+def test_clock_set_back_follows_the_clock(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 21, 5)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    assert c.view().preset_key == "amber"
+    now.set(2026, 6, 10, 20, 0)  # the user corrected the clock
+    c.heartbeat()
+    assert c.view().preset_key == "daylight"
+
+
+def test_start_with_schedule_on_follows_the_schedule(session, store, mock, journal_dir, baseline):
+    store.save(Settings(last_preset="violet", schedule=ON))
+    c = sched(session, store, Now(2026, 6, 10, 22, 0))
+    assert c.view().preset_key == "amber" and mock.current_ramp(63) == amber(baseline)
+    c.shutdown()
+
+
+def test_start_keeps_a_choice_by_hand_from_the_same_period(session, store, mock, journal_dir, baseline):
+    now = Now(2026, 6, 10, 22, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    c.select_preset("violet")
+    c.shutdown()
+    now.set(2026, 6, 10, 23, 30)
+    c2 = sched(OwnerSession(mock, journal_dir, supervised=True), store, now)
+    v = c2.view()
+    assert v.preset_key == "violet" and "your own choice" in v.schedule_line
+    c2.shutdown()
+    now.set(2026, 6, 11, 9, 0)  # next start after the morning change: the schedule decides
+    c3 = sched(OwnerSession(mock, journal_dir, supervised=True), store, now)
+    assert c3.view().preset_key == "daylight"
+    c3.shutdown()
+
+
+def test_start_after_reset_stays_neutral_and_paused(session, store, mock, journal_dir, baseline):
+    now = Now(2026, 6, 10, 22, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    c.reset()
+    c.shutdown()
+    c2 = sched(OwnerSession(mock, journal_dir, supervised=True), store, now)
+    assert ramps(mock) == baseline and c2.view().schedule_line == "Schedule paused after Reset."
+    c2.shutdown()
+
+
+def test_pause_and_resume_filters_keep_the_choice(session, store, mock, baseline):
+    c = make(session, store)
+    c.select_preset("amber")
+    assert c.pause_filters()
+    v = c.view()
+    assert ramps(mock) == baseline and v.filters_paused and "resume_filters" in v.actions
+    assert v.preset_key == "amber"  # kept, not forgotten
+    assert store.load().settings.last_preset == "amber"  # not saved as "no palette"
+    assert c.resume_filters()
+    assert mock.current_ramp(63) == amber(baseline) and not c.view().filters_paused
+
+
+def test_choosing_a_palette_ends_a_pause(session, store, mock, baseline):
+    c = make(session, store)
+    c.select_preset("amber")
+    c.pause_filters()
+    c.select_preset("violet")
+    assert not c.view().filters_paused
+    assert mock.current_ramp(63) == compute_ramp(baseline[63], get_preset("violet").settings(0.35))
+
+
+def test_scheduled_change_during_a_pause_waits_for_resume(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 20, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    c.pause_filters()
+    now.set(2026, 6, 10, 21, 0)
+    c.heartbeat()
+    assert ramps(mock) == baseline and c.view().preset_key == "amber"
+    c.resume_filters()
+    assert mock.current_ramp(63) == amber(baseline)
+
+
+def test_saving_an_unchanged_schedule_keeps_a_choice_by_hand(session, store):
+    now = Now(2026, 6, 10, 22, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    c.select_preset("violet")
+    c.set_schedule(ON)
+    assert c.view().preset_key == "violet"
+
+
+def test_invalid_schedule_refused(session, store):
+    c = make(session, store)
+    with pytest.raises(ValidationError):
+        c.set_schedule({"enabled": True, "morning": "21:00", "evening": "21:00"})
+    assert not c.schedule.enabled
+
+
+def test_turning_the_schedule_off_leaves_the_screen_as_it_is(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 22, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    c.set_schedule(ScheduleSettings(enabled=False))
+    assert mock.current_ramp(63) == amber(baseline) and c.view().schedule_line == ""
+    now.set(2026, 6, 11, 8, 0)
+    c.heartbeat()
+    assert mock.current_ramp(63) == amber(baseline)
+
+
+def test_another_program_is_noticed_and_named(session, store, mock, baseline):
+    c = make(session, store, likely_causes=lambda: ["Redshift is running"])
+    c.select_preset("amber")
+    other = compute_ramp(baseline[63], get_preset("warm_ivory").settings(0.9))
+    mock.set_ramp_externally(63, other)
+    writes = mock.write_count()
+    assert session.poll()  # the watchdog's 2 s check
+    c.heartbeat()
+    v = c.view()
+    assert v.session_state == "suspended" and v.level == "warning" and "resume" in v.actions
+    assert "Another program" in v.message and "Likely cause: Redshift is running." in v.message
+    assert mock.write_count() == writes and mock.current_ramp(63) == other
+
+
+def test_running_colour_program_mentioned_at_start(session, store):
+    c = make(session, store, start_warning=lambda: "Redshift is running. CHROMA will not stop it.")
+    v = c.view()
+    assert v.level == "warning" and "Redshift is running" in v.message
+
+
+def test_tray_setting_is_saved(session, store):
+    c = make(session, store)
+    assert not c.view().tray_enabled
+    c.set_tray_enabled(True)
+    assert c.view().tray_enabled and store.load().settings.tray_enabled

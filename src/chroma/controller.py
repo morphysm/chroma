@@ -15,15 +15,29 @@ is true. Every frame goes through the same owner session (journal, read-back,
 rollback). The last frame is always the exact target setting, never a blend. Reset
 cancels any fade and restores the baseline in one step.
 
-Display changes the watchdog handles on its own (hotplug) are noticed through the
-heartbeat: ``ping`` returns the display epoch, and a new epoch triggers a refresh.
+Display changes the watchdog handles on its own (hotplug, another program changing the
+colours) are noticed through the heartbeat: ``ping`` returns the epoch, and a new epoch
+triggers a refresh.
+
+0.4 adds:
+
+* Pause filters / Resume filters (tray): the displays show their original colours,
+  the choice is kept, and nothing is forgotten or saved as "no palette".
+* The optional schedule (SDD §6). The heartbeat (every 2 s) applies a scheduled
+  change once per period (``scheduler.py``). Choosing a palette, intensity or dimming
+  by hand while the schedule is on lasts until the next scheduled change. Reset pauses
+  the schedule until Resume schedule (A13). With the schedule on, CHROMA starts with
+  what the schedule says for now, unless the user chose by hand in this same period.
 """
 
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from datetime import datetime
+from typing import Any, Callable, Mapping
+
+from chroma import coexistence
 
 from chroma.models import (
     ApplyFailed,
@@ -57,7 +71,15 @@ from chroma.session import (
     OpenReport,
     SessionAPI,
 )
-from chroma.settings import ALL_DISPLAYS, Settings, SettingsError, SettingsStore
+from chroma.scheduler import current_period, local_now, next_change
+from chroma.settings import (
+    ALL_DISPLAYS,
+    ScheduleSettings,
+    Settings,
+    SettingsError,
+    SettingsStore,
+    validate_schedule,
+)
 
 UNAVAILABLE = "watchdog_unavailable"
 STARTING = "starting"
@@ -126,6 +148,9 @@ class ViewState:
     actions: list[str] = field(default_factory=list)  # extra actions the UI may offer
     displays: list[tuple[str, str]] = field(default_factory=list)  # (key, label)
     display: str = ALL_DISPLAYS
+    filters_paused: bool = False
+    schedule_line: str = ""  # empty when the schedule is off
+    tray_enabled: bool = False
 
 
 class Controller:
@@ -138,6 +163,9 @@ class Controller:
         transition_seconds: float = TRANSITION_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         settings_store: SettingsStore | None = None,
+        now: Callable[[], datetime] | None = None,
+        likely_causes: Callable[[], list[str]] | None = None,
+        start_warning: Callable[[], str] | None = None,
     ):
         self.session = session
         self._start_session = start_session
@@ -163,6 +191,13 @@ class Controller:
         self._committed = Selection(None, self.strength, 1.0)  # last selection fully applied
         self._epoch = 0  # display epoch the controller's targets are computed for
         self._reapplying = False
+        self.filters_paused = False
+        self.suspend_reason = ""
+        self._now = now or local_now
+        self._period: str | None = None  # schedule period last seen (see scheduler.Period.key)
+        # Looked up at call time so tests can replace the coexistence probes.
+        self._likely_causes = likely_causes or (lambda: coexistence.likely_causes())
+        self._start_warning = start_warning or (lambda: coexistence.start_warning())
 
     # observers ---------------------------------------------------------------
 
@@ -175,6 +210,12 @@ class Controller:
             actions.append("resume")
         if self.session_state == RECOVERY_REQUIRED:
             actions += ["retry_recovery", "discard_recovery"]
+        if self.filters_paused:
+            actions.append("resume_filters")
+        sched = self._settings.schedule
+        line = self._schedule_line()
+        if line and (sched.paused or sched.override == self._period):
+            actions.append("resume_schedule")
         return ViewState(
             session_state=self.session_state,
             message=self.message,
@@ -190,6 +231,9 @@ class Controller:
             actions=actions,
             displays=self.display_choices(),
             display=self.display,
+            filters_paused=self.filters_paused,
+            schedule_line=line,
+            tray_enabled=self._settings.tray_enabled,
         )
 
     def _notify(self) -> None:
@@ -225,15 +269,19 @@ class Controller:
             note = "Settings: " + "; ".join(problems) + "."
             self._say(f"{self.message} {note}".strip(), WARNING if self.level == INFO else self.level)
         self._notify()
+        if self.session_state != READY:
+            return self.view()
         s = self._settings
-        if self.session_state == READY and s.restore_last_filter_on_start and (
+        if not self._schedule_check() and s.restore_last_filter_on_start and (
             s.last_preset or s.dimming < 1.0
         ):
             # DC-2: start the way the user left it (Reset before closing → neutral).
             sel = Selection(s.last_preset, s.strength, s.dimming, self.display)
-            if self._change(sel) and self.level == INFO:
-                self._say(f"{sel.describe()} — restored from last time.", INFO)
-                self._notify()
+            self._change(sel, by_hand=False, message=f"{sel.describe()} — restored from last time.")
+        warning = self._start_warning()
+        if warning:
+            self._say(f"{self.message} {warning}".strip(), WARNING if self.level == INFO else self.level)
+            self._notify()
         return self.view()
 
     def _adopt(self, rep: OpenReport) -> None:
@@ -260,6 +308,7 @@ class Controller:
 
     def _read_status(self, st: dict[str, Any]) -> None:
         self.session_state = st["state"]
+        self.suspend_reason = st.get("suspend_reason", "") or ""
         self.units = [unit_from_dict(u) for u in st["units"]]
         self._epoch = int(st.get("epoch", self._epoch))
         self._shown = {u.crtc_id: self._shown.get(u.crtc_id, NEUTRAL) for u in self.units}
@@ -343,7 +392,114 @@ class Controller:
         """Apply the filter to every display ("all") or to one display only."""
         if key != ALL_DISPLAYS and key not in {k for k, _ in self.display_choices()}:
             raise ValidationError(f"unknown display {key!r}")
-        return self._change(replace(self.selection, display=key))
+        return self._change(replace(self.selection, display=key), by_hand=False)
+
+    # pause (tray) --------------------------------------------------------------
+
+    def pause_filters(self) -> bool:
+        """Show the original colours for now, keeping the choice (and the schedule)."""
+        if self.filters_paused:
+            return True
+        self.filters_paused = True
+        return self._change(self.selection, by_hand=False,
+                            message="Filters paused. Your palette comes back when you resume them.")
+
+    def resume_filters(self) -> bool:
+        if not self.filters_paused:
+            return True
+        self.filters_paused = False
+        return self._change(self.selection, by_hand=False)
+
+    # schedule and tray settings ----------------------------------------------------
+
+    @property
+    def schedule(self) -> ScheduleSettings:
+        return self._settings.schedule
+
+    @property
+    def tray_enabled(self) -> bool:
+        return self._settings.tray_enabled
+
+    def set_tray_enabled(self, on: bool) -> None:
+        self._settings = self._settings.with_(tray_enabled=bool(on))
+        self._save()
+        self._notify()
+
+    def set_schedule(self, new: ScheduleSettings | Mapping[str, Any]) -> bool:
+        """Turn the schedule on or off, or change its times and palettes. Turning it on
+        (or changing it) applies what it says for now."""
+        raw = new.to_dict() if isinstance(new, ScheduleSettings) else dict(new)
+        sched, problems = validate_schedule(raw)
+        if problems:
+            raise ValidationError("; ".join(problems))
+        old = self._settings.schedule
+        sched = replace(sched, paused=False, override=None)
+        if sched == replace(old, paused=False, override=None):
+            return True  # nothing changed: keep a pause or a manual choice as it is
+        self._settings = self._settings.with_(schedule=sched)
+        self._period = None
+        if not (sched.enabled and self._schedule_check()):
+            self._save()
+            self._notify()
+        return True
+
+    def resume_schedule(self) -> bool:
+        if not self._settings.schedule.enabled:
+            return False
+        self._update_schedule(paused=False, override=None)
+        self.filters_paused = False
+        self._period = None
+        ok = self._schedule_check()
+        self._save()
+        self._notify()
+        return ok
+
+    def _update_schedule(self, **changes: Any) -> None:
+        self._settings = self._settings.with_(schedule=replace(self._settings.schedule, **changes))
+
+    def _schedule_check(self) -> bool:
+        """Apply the schedule if a new period started (or ``_period`` was cleared).
+        Returns True if the schedule decided what the displays show."""
+        sched = self._settings.schedule
+        if not sched.enabled:
+            self._period = None
+            return False
+        if self.session_state != READY:
+            return False
+        try:
+            period = current_period(self._now(), sched)
+        except (ValueError, OverflowError):
+            return False
+        if period.key == self._period:
+            return False
+        self._period = period.key
+        if sched.paused or sched.override == period.key:
+            return False  # paused by Reset, or the user chose by hand in this period
+        if sched.override is not None:
+            self._update_schedule(override=None)
+        slot = period.slot
+        sel = Selection(slot.preset, slot.strength, 1.0, self.display)
+        name = "morning" if slot.name == "morning" else "evening"
+        self._change(sel, by_hand=False, message=f"Schedule ({name}): {sel.describe()}.")
+        self._save()
+        return True
+
+    def _schedule_line(self) -> str:
+        sched = self._settings.schedule
+        if not sched.enabled:
+            return ""
+        if sched.paused:
+            return "Schedule paused after Reset."
+        try:
+            now = self._now()
+            cur, nxt = current_period(now, sched), next_change(now, sched)
+        except (ValueError, OverflowError):
+            return ""
+        at = nxt.start.astimezone(now.tzinfo).strftime("%H:%M")
+        then = get_preset(nxt.slot.preset).name
+        if sched.override == cur.key:
+            return f"Schedule: your own choice until {at}, then {then}."
+        return f"Schedule: {get_preset(cur.slot.preset).name} now, {then} at {at}."
 
     @staticmethod
     def _check(name: str, value: float, lo: float, hi: float) -> float:
@@ -361,13 +517,21 @@ class Controller:
         )
 
     def _targets(self, sel: Selection) -> Shown:
+        if self.filters_paused:
+            return self._neutral()
         st = sel.settings()
         return {
             u.crtc_id: st if sel.display == ALL_DISPLAYS or unit_key(u) == sel.display else NEUTRAL
             for u in self.units
         }
 
-    def _change(self, sel: Selection) -> bool:
+    def _change(self, sel: Selection, *, by_hand: bool = True, message: str | None = None) -> bool:
+        """``by_hand``: the user chose a palette, intensity or dimming. That ends a pause
+        and, with the schedule on, lasts until the next scheduled change."""
+        if by_hand:
+            self.filters_paused = False
+            if self._settings.schedule.enabled and not self._settings.schedule.paused and self._period:
+                self._update_schedule(override=self._period)
         try:
             target = self._targets(sel)
         except (PresetUnavailable, ValidationError) as exc:
@@ -380,7 +544,7 @@ class Controller:
             # Nothing on the display changes (e.g. intensity while no palette is active).
             self._set_selection(sel)
             self._committed = sel
-            self._say(sel.describe(), INFO)
+            self._say(message or sel.describe(), INFO)
             self._save()
             self._notify()
             return True
@@ -389,7 +553,7 @@ class Controller:
             self._notify()
             return False
         self._set_selection(sel)
-        self._say(sel.describe(), INFO)
+        self._say(message or sel.describe(), INFO)
         if self.transition_seconds <= 0.0:
             ok = self._frame(target, final=True)
             self._notify()
@@ -444,7 +608,7 @@ class Controller:
             self._fade = None
             self._set_selection(self._committed)
             self._sync()
-            self._say(str(exc), WARNING)
+            self._say(self._explain(str(exc)), WARNING)
             return False
         except ApplyFailed as exc:
             # The session rolled back to the previous frame. Go back to the last
@@ -495,13 +659,18 @@ class Controller:
         self._fade = None
         self.preset_key = None
         self.dimming = 1.0
+        self.filters_paused = False
         self._shown = self._neutral()
         self._committed = Selection(None, self.strength, 1.0, self.display)
 
     def reset(self) -> bool:
         """Immediate restore of the captured baseline. Cancels any fade (SDD §2: Reset
-        bypasses transitions)."""
+        bypasses transitions). Pauses the schedule until Resume schedule (SDD §6, A13)."""
         self._forget_selection()
+        schedule_note = ""
+        if self._settings.schedule.enabled:
+            self._update_schedule(paused=True, override=None)
+            schedule_note = " The schedule is paused until you choose Resume schedule."
         if self.session_state == UNAVAILABLE:
             self._run_recovery()
             self._notify()
@@ -537,6 +706,7 @@ class Controller:
             self._say("The display configuration changed; original settings restored.", WARNING)
         else:
             self._say("Original display settings restored.", INFO)
+        self.message += schedule_note
         self._save()
         self._notify()
         return not (rep.failed or rep.unverifiable)
@@ -561,6 +731,8 @@ class Controller:
                 self._check_display_choice()
                 self._forget_selection()
                 self._say(message, level)
+                self._period = None
+                self._schedule_check()
         except WatchdogUnavailable as exc:
             self._on_watchdog_lost(str(exc))
         except ChromaError as exc:
@@ -571,8 +743,9 @@ class Controller:
     # display changes -------------------------------------------------------------
 
     def heartbeat(self) -> None:
-        """Called periodically by the UI. A ping only — never a ramp read or write.
-        If the watchdog handled a display change on its own, refresh."""
+        """Called every 2 s by the UI. A ping, plus the schedule's clock check. If the
+        watchdog handled something on its own (a display change, another program
+        changing the colours), refresh. Writes only when a scheduled change is due."""
         if self.session_state in (UNAVAILABLE, CLOSED, STARTING):
             return
         try:
@@ -584,6 +757,7 @@ class Controller:
         if type(epoch) is int and epoch != self._epoch:
             self._on_displays_changed()
             self._notify()
+        self._schedule_check()
 
     def _on_displays_changed(self, fallback_message: str = "") -> bool:
         """Refresh after a display change. Returns True if the displays now match (or
@@ -604,6 +778,8 @@ class Controller:
         if self.session_state != READY:
             if self.session_state == SUSPENDED:
                 self._set_selection(self._committed)
+                if self.suspend_reason == "external_change":
+                    message = self._explain(message)
             else:
                 self._forget_selection()
             self._say(message, WARNING)
@@ -642,6 +818,14 @@ class Controller:
             return ok
         finally:
             self._reapplying = False
+
+    def _explain(self, message: str) -> str:
+        """Name the likely other program, if one can be seen (read-only check)."""
+        try:
+            causes = self._likely_causes()
+        except Exception:  # noqa: BLE001 — a hint must never break the warning itself
+            causes = []
+        return f"{message} Likely cause: {'; '.join(causes)}." if causes else message
 
     def _on_watchdog_lost(self, reason: str) -> None:
         self.session_state = UNAVAILABLE

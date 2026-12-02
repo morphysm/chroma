@@ -76,6 +76,7 @@ def build(
     transition_seconds: float = TRANSITION_SECONDS,
     topology_interval: float = DEFAULT_TOPOLOGY_INTERVAL,
     settings_store: SettingsStore | None = None,
+    tray_available: bool | None = None,
 ):
     """Create controller + window (no event loop). Used by run_gui and the UI tests."""
     from chroma.ui.main_window import MainWindow
@@ -91,6 +92,9 @@ def build(
         else SettingsStore(settings_path_for(spec.name)),
     )
     window = MainWindow(controller, backend_name=spec.name)
+    from chroma.ui.tray import Tray
+
+    window.tray = Tray(controller, window, available=tray_available)
     return client, controller, window
 
 

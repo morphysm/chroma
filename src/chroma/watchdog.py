@@ -130,8 +130,8 @@ class _Server:
 
     def _poll_topology(self) -> None:
         try:
-            if self.session.poll_topology():
-                log.info("display change handled: %s", self.session.last_event)
+            if self.session.poll():
+                log.info("handled on its own: %s", self.session.last_event)
         except Exception:  # noqa: BLE001 — a failed check must never kill the owner
             log.exception("display check failed")
 
