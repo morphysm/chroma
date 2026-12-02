@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chroma"
+version = "0.1.0.dev0"
+description = "CHROMA — offline desktop colour-filter utility for X11 (not a medical device)"
+readme = "README.md"
+requires-python = ">=3.10"
+# Licence intentionally not declared: SDD §9 (1.0) — choose with the project owner before distribution.
+dependencies = [
+    # Only QtCore/QtGui/QtWidgets are used. The full "PySide6" meta-package also
+    # pulls Addons/WebEngine (~0.5 GB); Essentials is sufficient.
+    "PySide6-Essentials>=6.6,<7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+]
+
+[project.scripts]
+chroma = "chroma.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+chroma = ["resources/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "xvfb: integration tests against a private Xvfb server (opt-in: CHROMA_XVFB_TESTS=1)",
+    "gui: tests that create Qt widgets (offscreen platform)",
+]

@@ -1,0 +1,97 @@
+# CHROMA — Circadian & Chromatic Environment
+
+Offline desktop colour filter for Linux Mint / Cinnamon on X11. It changes CRTC gamma
+ramps only. It never touches hardware brightness, DDC/CI or backlight, and it needs no
+network, account or root. **Not a medical device.**
+
+Status: **milestone 0.1 (safe foundation)**. Design: [`CHROMA_SDD.md`](CHROMA_SDD.md).
+Decisions and deviations from the SDD: [`docs/DECISIONS.md`](docs/DECISIONS.md).
+Test results: [`docs/MILESTONE_0.1_REPORT.md`](docs/MILESTONE_0.1_REPORT.md).
+
+## What 0.1 contains
+
+- ramp mathematics (SDD §4), applied to the captured baseline every time
+- a mock display backend (the default) and an X11/XRandR backend using ctypes
+- capability detection: refuses Wayland/Xwayland, a missing `DISPLAY`, or no RandR gamma
+- capture → apply → reset with byte-for-byte restoration and read-back checks
+- a recovery journal written before each change, a watchdog process, and the `chroma recover` command
+- a minimal GUI: palette selector, strength slider, Reset (Ctrl+R)
+
+Milestone 0.2 adds the palette grid, information panels, dimming slider and transitions.
+None of that is in 0.1.
+
+## Install (development)
+
+```bash
+cd ~/Downloads/chroma
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+# Needed only for the GUI on the real desktop (Qt ≥ 6.5 xcb plugin):
+sudo apt install libxcb-cursor0
+```
+
+Requires Python ≥ 3.10. Tested here with Python 3.12.3, PySide6-Essentials 6.12.1 and pytest 9.2.0.
+
+## Run
+
+```bash
+.venv/bin/chroma                       # GUI on the MOCK backend: your screen does not change
+.venv/bin/chroma probe --backend x11   # read-only report of your outputs and current ramps
+.venv/bin/chroma status                # is a watchdog running? is there a recovery journal?
+```
+
+The real display is used only when you pass `--backend x11` explicitly:
+
+```bash
+.venv/bin/chroma selftest --backend x11   # asks for YES; tints the screen for ~3 s, twice
+.venv/bin/chroma --backend x11            # GUI on the real display
+```
+
+## Emergency recovery
+
+If the screen is left tinted, for example after a crash:
+
+```bash
+chroma recover --backend x11            # restores only ramps CHROMA provably wrote
+chroma recover --backend x11 --dry-run  # shows what would be restored
+chroma recover --backend x11 --force    # also overwrites ramps another program changed
+                                        #   (outputs and gamma size must still match)
+chroma recover --backend x11 --discard  # forgets the journal and touches nothing
+```
+
+If a running watchdog holds the session, `recover` sends it SIGTERM, and the watchdog
+restores the ramps and exits. As a last resort, `xrandr --output <NAME> --gamma 1:1:1`
+resets an output to a linear ramp. That also discards any calibration that was loaded.
+
+## How recovery works
+
+```
+GUI process ──(socketpair, JSON lines, 2 s heartbeat)──► watchdog process ──► display
+  (Qt; never touches X11 gamma)                          (owner lock, journal, OwnerSession)
+```
+
+- The watchdog is the only process that writes gamma ramps.
+- It writes `$XDG_RUNTIME_DIR/chroma/journal.json` (atomically, mode 0600) before every change.
+- It restores the ramps and exits when the GUI quits or closes the socket (including after SIGKILL), when no heartbeat arrives for 15 s, or when it receives SIGTERM, SIGINT or SIGHUP.
+- If the watchdog dies, the GUI disables all changes and runs `chroma recover` in a new process.
+- On the next start, a stale journal is restored automatically only if three things hold: it comes from the same session, the outputs are unchanged, and the current ramp is one CHROMA wrote. In every other case CHROMA shows a warning and changes nothing.
+
+Nothing is guaranteed if both processes are killed with SIGKILL, or if the X server goes
+away. The journal and `chroma recover` remain for that case.
+
+## Known limitations
+
+- Physical testing so far: one monitor (HDMI, 1024-entry ramp, no calibration loaded) passed `chroma selftest`. Calibrated displays, several monitors and real mirroring have been tested on the mock backend only.
+- Screenshots and remote-desktop streams may not show gamma changes.
+- Software dimming lowers tonal precision and does not reduce backlight power.
+- Monochrome is unavailable, because gamma ramps cannot mix channels.
+- In 0.1, CHROMA notices another colour tool (Night Light, Redshift, colord) only when it next applies a filter or resets. It then suspends instead of fighting. Continuous detection is milestone 0.4.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest                       # mock backend; never touches a display
+CHROMA_XVFB_TESTS=1 .venv/bin/python -m pytest tests/test_x11_xvfb.py   # private Xvfb
+```
+
+Licence: not chosen yet (SDD §9, to be decided with the project owner before distribution).
