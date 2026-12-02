@@ -251,6 +251,15 @@ class ControlUnit:
         return self.outputs[0]
 
 
+def unit_key(unit: ControlUnit) -> str:
+    """A display's identity for user preferences: output names and EDID hashes only.
+
+    CRTC and output IDs are left out on purpose: they can change after a hotplug or a
+    new login (SDD §4), while a monitor on the same connector keeps this key.
+    """
+    return "+".join(sorted(f"{o.name}:{o.edid_hash}" for o in unit.outputs))
+
+
 def group_by_crtc(outputs: Iterable[Output]) -> list[ControlUnit]:
     """Group outputs by CRTC; ignore outputs without a usable gamma ramp."""
     by_crtc: dict[int, list[Output]] = {}

@@ -258,17 +258,35 @@ def test_external_change_detected_on_reset(opened, mock, baseline):
     assert mock.current_ramp(63) == foreign
 
 
-def test_hotplug_new_output_restores_and_recaptures(opened, mock, baseline):
+def test_hotplug_new_output_keeps_filter_and_captures_new_display(opened, mock, baseline):
     opened.apply_filter(AMBER)
+    amber = ramps(mock)
+    epoch = opened.epoch
+    new65 = GammaRamp.linear(512)
     outs = mock.outputs() + [Output("MOCK-DP-2", 65, 512, 104, "1234abcd1234abcd")]
-    mock.set_topology(outs)
+    mock.set_topology(outs, {65: new65})
+    n = mock.write_count()
     with pytest.raises(TopologyChanged) as ei:
-        opened.apply_filter(RED)
-    assert ei.value.data["restored"] == [63, 64]
-    assert ramps(mock) == baseline
-    assert opened.state == "ready"
+        opened.apply_filter(RED)  # targets were computed for the old displays
+    assert ei.value.data["restored"] == [] and ei.value.data["unverifiable"] == []
+    assert mock.write_count() == n  # nothing written: unchanged displays keep their filter
+    assert ramps(mock) == amber and mock.current_ramp(65) == new65
+    assert opened.state == "ready" and opened.epoch > epoch
     assert [u.crtc_id for u in opened.units()] == [63, 64, 65]
-    assert not opened.store.exists()
+    assert opened.baseline(63) == baseline[63] and opened.baseline(65) == new65
+    assert opened.store.exists()  # still owns 63 and 64
+    # Reset still restores everything CHROMA owns
+    rep = opened.restore_all()
+    assert rep.restored == [63, 64]
+    assert ramps(mock) == baseline and not opened.store.exists()
+
+
+def test_reset_right_after_hotplug_restores_owned_displays(opened, mock, baseline):
+    opened.apply_filter(AMBER)
+    mock.set_topology(mock.outputs() + [Output("MOCK-DP-2", 65, 512, 104, "")])
+    rep = opened.restore_all()
+    assert rep.topology_changed and rep.restored == [63, 64]
+    assert ramps(mock) == baseline and not opened.store.exists()
 
 
 def test_topology_change_on_owned_crtc_is_not_blindly_restored(opened, mock, baseline):
@@ -370,3 +388,120 @@ def test_journal_file_is_private(opened):
     assert st.st_mode & 0o777 == 0o600
     assert os.stat(opened.store.directory).st_mode & 0o777 == 0o700
     assert isinstance(Journal.from_json(opened.store.path.read_text()), Journal)
+
+
+# --- 0.3: per-display settings and topology polling ---------------------------------
+
+from chroma.ramps import NEUTRAL  # noqa: E402
+
+PLUG = Output("MOCK-DP-2", 65, 512, 104, "1234abcd1234abcd")
+
+
+def test_apply_settings_per_display(opened, mock, baseline):
+    opened.apply_settings({63: AMBER, 64: NEUTRAL}, epoch=opened.epoch)
+    assert mock.current_ramp(63) == compute_ramp(baseline[63], AMBER)
+    assert mock.current_ramp(64) == baseline[64]
+    assert opened.status()["applied"] == [63]
+
+
+def test_stale_epoch_is_refused_without_writing(opened, mock):
+    stale = opened.epoch
+    mock.set_topology(mock.outputs() + [PLUG])
+    assert opened.poll_topology()
+    n = mock.write_count()
+    with pytest.raises(TopologyChanged):
+        opened.apply_settings({63: AMBER}, epoch=stale)
+    assert mock.write_count() == n
+
+
+def test_poll_without_change_reads_only(opened, mock):
+    opened.apply_filter(AMBER)
+    n, epoch = mock.write_count(), opened.epoch
+    for _ in range(50):
+        assert opened.poll_topology() is False
+    assert mock.write_count() == n and opened.epoch == epoch and opened.last_event is None
+
+
+def test_poll_hotplug_while_idle_is_quiet(opened, mock, baseline):
+    mock.set_topology(mock.outputs() + [PLUG])
+    assert opened.poll_topology()
+    ev = opened.last_event
+    assert ev["level"] == "info" and "connected: MOCK-DP-2" in ev["message"]
+    assert opened.state == "ready" and [u.crtc_id for u in opened.units()] == [63, 64, 65]
+    assert mock.write_count() == 0 and not opened.store.exists()
+
+
+def test_poll_hotplug_with_filter_keeps_it(opened, mock):
+    opened.apply_filter(AMBER)
+    amber = ramps(mock)
+    n = mock.write_count()
+    mock.set_topology(mock.outputs() + [PLUG])
+    assert opened.poll_topology()
+    assert opened.state == "ready" and ramps(mock) == amber and mock.write_count() == n
+    assert set(opened.store.load().crtcs) == {63, 64}
+
+
+def test_poll_unplug_owned_display_then_replug_restores_automatically(opened, mock, baseline):
+    original = mock.outputs()
+    opened.apply_filter(AMBER)
+    amber64 = mock.current_ramp(64)
+    mock.set_topology([o for o in original if o.crtc_id != 64])  # mirrored pair unplugged
+    assert opened.poll_topology()
+    assert opened.state == "recovery_required" and opened.last_event["level"] == "warning"
+    assert mock.current_ramp(63) == baseline[63]  # still-verifiable display restored
+    assert mock.current_ramp(64) == amber64  # unverifiable: untouched
+    assert opened.poll_topology() is False  # same topology: no repeated attempts
+    mock.set_topology(original)  # plugged back in
+    assert opened.poll_topology()
+    assert opened.state == "ready" and "came back" in opened.last_event["message"]
+    assert ramps(mock) == baseline and not opened.store.exists()
+
+
+def test_poll_replug_of_changed_display_stays_in_recovery(opened, mock, baseline):
+    original = mock.outputs()
+    opened.apply_filter(AMBER)
+    mock.set_topology([o for o in original if o.crtc_id != 64])
+    opened.poll_topology()
+    # a different monitor now on CRTC 64: no blind restore
+    other = Output("MOCK-HDMI-1", 64, 256, 102, "ffffffffffffffff")
+    mock.set_topology([o for o in original if o.crtc_id != 64] + [other])
+    n = mock.write_count()
+    assert opened.poll_topology() is False
+    assert opened.state == "recovery_required" and mock.write_count() == n
+
+
+def test_poll_all_displays_gone_while_idle(opened, mock):
+    original = mock.outputs()
+    mock.set_topology([])
+    assert opened.poll_topology()
+    assert opened.state == "ready" and opened.units() == []
+    mock.set_topology(original)
+    assert opened.poll_topology()
+    assert [u.crtc_id for u in opened.units()] == [63, 64]
+
+
+def test_poll_does_nothing_while_suspended(opened, mock):
+    opened.apply_filter(AMBER)
+    mock.set_ramp_externally(63, GammaRamp.linear(1024))
+    with pytest.raises(ExternalChangeDetected):
+        opened.apply_filter(RED)
+    mock.set_topology(mock.outputs() + [PLUG])
+    assert opened.poll_topology() is False and opened.state == "suspended"
+
+
+def test_poll_foreign_ramp_on_kept_display_suspends(opened, mock):
+    opened.apply_filter(AMBER)
+    foreign = calibrated_ramp(256)
+    mock.set_ramp_externally(64, foreign)
+    mock.set_topology(mock.outputs() + [PLUG])
+    assert opened.poll_topology()
+    assert opened.state == "suspended" and opened.last_event["level"] == "warning"
+    assert mock.current_ramp(64) == foreign
+
+
+def test_poll_kept_display_reset_to_original_by_someone_else(opened, mock, baseline):
+    opened.apply_filter(AMBER)
+    mock.set_ramp_externally(64, baseline[64])
+    mock.set_topology(mock.outputs() + [PLUG])
+    assert opened.poll_topology()
+    assert opened.state == "ready" and opened.status()["applied"] == [63]

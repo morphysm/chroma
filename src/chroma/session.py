@@ -128,11 +128,12 @@ class SessionAPI(Protocol):
     def open(self) -> OpenReport: ...
     def units(self) -> list[ControlUnit]: ...
     def apply_filter(self, settings: FilterSettings, crtcs: Iterable[int] | None = None) -> list[int]: ...
+    def apply_settings(self, per_crtc: Mapping[int, FilterSettings], epoch: int | None = None) -> list[int]: ...
     def restore_all(self) -> RestoreReport: ...
     def resume(self) -> OpenReport: ...
     def resolve_stale(self, action: str) -> OpenReport: ...
     def status(self) -> dict[str, Any]: ...
-    def ping(self) -> bool: ...
+    def ping(self) -> int: ...
     def close(self, restore: bool = True) -> RestoreReport | None: ...
 
 
@@ -152,8 +153,13 @@ class OwnerSession:
         self._applied: dict[int, GammaRamp] = {}  # CRTCs carrying a verified CHROMA ramp
         self._pending: dict[int, str] = {}  # in-flight/uncertain fingerprints
         self._unverifiable: dict[int, CrtcRecord] = {}  # records kept after topology change
-        self._topology = ""
+        self._topology = ""  # topology the current baselines were captured for
+        self._polled = ""  # last topology seen by poll_topology()
         self._journal_created = 0.0
+        # Display generation: bumped whenever the set of control units may have changed.
+        # Requests carrying an older epoch are refused (stale targets).
+        self.epoch = 0
+        self.last_event: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------ open
 
@@ -183,7 +189,7 @@ class OwnerSession:
             raise ValidationError(f"unknown action {action!r}")
         return self._resolve_and_capture(action=action)
 
-    def _resolve_and_capture(self, action: str) -> OpenReport:
+    def _resolve_and_capture(self, action: str, *, allow_empty: bool = False) -> OpenReport:
         assert self.store is not None and self.caps is not None
         recovery_dict = None
         if action == "discard":
@@ -213,7 +219,7 @@ class OwnerSession:
                     r.recovery = recovery_dict
                     return r
         try:
-            self._capture_all()
+            self._capture_all(allow_empty=allow_empty)
         except BackendUnavailable as exc:
             return self._set(UNSUPPORTED, str(exc))
         msg = "Ready."
@@ -226,19 +232,20 @@ class OwnerSession:
         r.recovery = recovery_dict
         return r
 
-    def _capture_all(self) -> None:
+    def _capture_all(self, *, allow_empty: bool = False) -> None:
         if self.store is not None and self.store.exists():
             raise RecoveryRequired("unresolved recovery journal; refusing to capture")
         outputs = self.backend.enumerate_outputs()
         units = group_by_crtc(outputs)
-        if not units:
+        if not units and not allow_empty:
             raise BackendUnavailable("no connected output with an adjustable gamma ramp")
         baselines = {u.crtc_id: self.backend.capture(u.representative()).ramp for u in units}
         self._units = {u.crtc_id: u for u in units}
         self._baselines = baselines
         self._applied.clear()
         self._pending.clear()
-        self._topology = topology_token(outputs)
+        self._topology = self._polled = topology_token(outputs)
+        self.epoch += 1
 
     def _set(self, state: str, message: str) -> OpenReport:
         self.state = state
@@ -260,8 +267,10 @@ class OwnerSession:
     def baseline(self, crtc_id: int) -> GammaRamp:
         return self._baselines[crtc_id]
 
-    def ping(self) -> bool:
-        return True
+    def ping(self) -> int:
+        """Liveness check. Returns the display epoch so a client can notice changes
+        the owner handled on its own (topology polling) without a heavier call."""
+        return self.epoch
 
     def status(self) -> dict[str, Any]:
         return {
@@ -274,6 +283,8 @@ class OwnerSession:
             "applied": sorted(self._applied),
             "pending": sorted(self._pending),
             "journal": bool(self.store and self.store.exists()),
+            "epoch": self.epoch,
+            "event": self.last_event,
         }
 
     # -------------------------------------------------------------- mutation
@@ -299,6 +310,26 @@ class OwnerSession:
         ramps = {c: compute_ramp(self._baselines[c], settings) for c in targets if c in self._baselines}
         if len(ramps) != len(targets):
             raise ValidationError(f"unknown CRTC in {targets}")
+        return self.apply(ramps)
+
+    def apply_settings(self, per_crtc: Mapping[int, FilterSettings], epoch: int | None = None) -> list[int]:
+        """Apply a (possibly different) setting to each listed CRTC, from its baseline.
+
+        ``epoch`` is the display epoch the caller computed its targets for. If the
+        displays changed since then, nothing is written and TopologyChanged is raised.
+        """
+        if epoch is not None and epoch != self.epoch:
+            raise TopologyChanged(
+                self.message if self.last_event else "The display configuration changed.",
+                {"epoch": self.epoch, "stale_epoch": epoch},
+            )
+        ramps: dict[int, GammaRamp] = {}
+        for crtc, settings in per_crtc.items():
+            if not isinstance(settings, FilterSettings):
+                raise ValidationError("settings must be FilterSettings")
+            if crtc not in self._baselines:
+                raise ValidationError(f"unknown CRTC {crtc}")
+            ramps[crtc] = compute_ramp(self._baselines[crtc], settings)
         return self.apply(ramps)
 
     def apply(self, ramps: Mapping[int, GammaRamp]) -> list[int]:
@@ -412,7 +443,11 @@ class OwnerSession:
             return report
         outputs = self.backend.enumerate_outputs()
         if topology_token(outputs) != self._topology:
-            return self._handle_topology_change(outputs)
+            # Sort out the new displays first; then Reset still restores every display
+            # CHROMA owns (unchanged displays keep their ownership through a change).
+            report = self._handle_topology_change(outputs)
+            if self.state == RECOVERY_REQUIRED:
+                return report
         for crtc in sorted(set(self._applied) | set(self._pending)):
             self._restore_one(crtc, self._units[crtc], report)
         self._write_journal()
@@ -447,32 +482,123 @@ class OwnerSession:
             rep = self._handle_topology_change(outputs)
             raise TopologyChanged(self.message, rep.to_dict())
 
+    def poll_topology(self) -> bool:
+        """Read-only topology check, called periodically by the watchdog.
+
+        Returns True if something was handled (the epoch and ``last_event`` changed).
+        Never writes unless a change is detected, and then only to restore or to
+        bring back a display that a recovery is waiting for.
+        """
+        if self.state not in (READY, RECOVERY_REQUIRED) or self.store is None:
+            return False
+        try:
+            outputs = self.backend.enumerate_outputs()
+        except ChromaError:
+            return False
+        token = topology_token(outputs)
+        if token == self._polled:
+            return False
+        self._polled = token
+        if self.state == READY:
+            if token == self._topology:
+                return False
+            self._handle_topology_change(outputs)
+            self._event("info" if self.state == READY else "warning")
+            return True
+        # RECOVERY_REQUIRED: a display may have come back. Retry the same safe automatic
+        # path as at startup (restore only provably-owned ramps on matching displays).
+        previous = self.message
+        rep = self._resolve_and_capture("auto", allow_empty=True)
+        self._polled = token
+        if rep.state != READY:
+            self.message = previous if rep.state == RECOVERY_REQUIRED else rep.message
+            return False
+        restored = (rep.recovery or {}).get("restored") or []
+        self.message = (
+            "A display came back; CHROMA's earlier filter was removed from it and the original "
+            "colours restored." if restored else "The displays changed; recovery is no longer needed."
+        )
+        self._event("warning")
+        return True
+
+    def _event(self, level: str) -> None:
+        self.last_event = {"epoch": self.epoch, "state": self.state, "message": self.message, "level": level}
+
     def _handle_topology_change(self, outputs) -> RestoreReport:
-        """Restore still-valid owned CRTCs; keep journal records for CRTCs that can no
-        longer be verified; recapture only when nothing is unresolved."""
+        """Displays were added, removed or rearranged.
+
+        * Every owned display that is unchanged (same CRTC, gamma size, outputs, EDID)
+          keeps its filter and its baseline.
+        * Other displays get a fresh capture; new displays are never written here.
+        * If an owned display changed or disappeared, its ramp can no longer be
+          verified: the unchanged owned displays are restored, its journal record is
+          kept, and the session needs recovery (retried automatically when it returns).
+        """
         report = RestoreReport(topology_changed=True)
         new_units = {u.crtc_id: u for u in group_by_crtc(outputs)}
-        for crtc in sorted(set(self._applied) | set(self._pending)):
-            old = self._units[crtc]
-            new = new_units.get(crtc)
-            if new is not None and new.identity() == old.identity():
-                self._restore_one(crtc, new, report)
-            else:
+        owned = sorted(set(self._applied) | set(self._pending))
+        kept = [c for c in owned if c in new_units and new_units[c].identity() == self._units[c].identity()]
+        lost = [c for c in owned if c not in kept]
+        self.epoch += 1
+
+        if lost:
+            for crtc in kept:
+                self._restore_one(crtc, new_units[crtc], report)
+            for crtc in lost:
                 report.unverifiable.append(crtc)
                 self._unverifiable[crtc] = self._record(crtc)
                 self._applied.pop(crtc, None)
                 self._pending.pop(crtc, None)
-        self._write_journal()
-        if report.unverifiable or report.failed:
+            self._write_journal()
+            names = ", ".join(n for c in lost for n in self._units[c].output_names)
             self._set(
                 RECOVERY_REQUIRED,
-                "The display configuration changed while a filter was active. Some displays "
-                "could not be verified and were left untouched. Run `chroma recover` or "
-                "discard the recovery data.",
+                f"The display configuration changed while a filter was active on {names}. That "
+                "display could not be verified and was left untouched. CHROMA will restore it "
+                "automatically if it comes back; otherwise choose Retry or Discard.",
             )
+            report.journal_cleared = not (self.store and self.store.exists())
+            return report
+
+        foreign: list[int] = []
+        for crtc in kept:
+            unit = new_units[crtc]
+            try:
+                cur = self.backend.capture(unit.representative()).ramp
+            except ChromaError as exc:
+                report.failed[crtc] = str(exc)
+                continue
+            expected = self._applied.get(crtc, self._baselines[crtc])
+            if cur == expected:
+                continue
+            if cur == self._baselines[crtc]:
+                self._applied.pop(crtc, None)  # reset by someone else to the original: fine
+                self._pending.pop(crtc, None)
+            else:
+                foreign.append(crtc)
+        baselines: dict[int, GammaRamp] = {}
+        for crtc, unit in new_units.items():
+            if crtc in kept and crtc in self._baselines:
+                baselines[crtc] = self._baselines[crtc]
+            else:
+                baselines[crtc] = self.backend.capture(unit.representative()).ramp
+        old_units = self._units
+        self._units = new_units
+        self._baselines = baselines
+        self._topology = self._polled = topology_token(outputs)
+        self._write_journal()
+        if foreign:
+            self._on_external_change(foreign)
         else:
-            self._capture_all()
-            self._set(READY, "The display configuration changed; filters were reset. Select a palette to apply again.")
+            added = [u.label for c, u in new_units.items() if c not in old_units]
+            removed = [u.label for c, u in old_units.items() if c not in new_units]
+            parts = []
+            if added:
+                parts.append("connected: " + ", ".join(added))
+            if removed:
+                parts.append("disconnected: " + ", ".join(removed))
+            detail = "; ".join(parts) or "rearranged"
+            self._set(READY, f"Displays changed ({detail}).")
         report.journal_cleared = not (self.store and self.store.exists())
         return report
 

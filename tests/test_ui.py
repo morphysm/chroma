@@ -123,7 +123,8 @@ def test_info_panel_toggles_and_shows_one_palette_at_a_time(ui, qapp):
     qapp.processEvents()
     assert w.info_panel.key == "deep_red"
     assert not w.cards["amber"].info_btn.isChecked()
-    assert "dark adaptation" in w.info_panel.description.text()
+    assert "night vision" in w.info_panel.why.text()
+    assert w.info_panel.what_heading.text() == "What it does" and w.info_panel.tip.isVisibleTo(w)
     w.cards["deep_red"].info_btn.click()  # second press closes it
     qapp.processEvents()
     assert not w.info_panel.isVisible()
@@ -137,8 +138,10 @@ def test_a15_monochrome_card_unavailable_but_explained(ui, qapp, mock):
     assert card.info_btn.isEnabled()
     card.info_btn.click()
     qapp.processEvents()
-    assert "channel-mixing" in w.info_panel.availability.text()
+    assert "will not fake it with dimming" in w.info_panel.availability.text()
     assert w.info_panel.availability.isVisible()
+    assert w.info_panel.what_heading.text() == "What it would do"
+    assert not w.info_panel.tip.isVisibleTo(w)
     assert mock.write_count() == 0
 
 
@@ -273,6 +276,83 @@ def test_close_restores(qapp, spec, journal_dir, mock, baseline):
     w.close()
     assert ramps(mock) == baseline
     assert client.proc.returncode == 0
+
+
+def test_display_selector_shown_for_two_displays(ui, qapp, mock, baseline):
+    controller, w = ui
+    assert w.display_row.isVisibleTo(w) and not w.units_label.isVisibleTo(w)
+    labels = [w.display_box.itemText(i) for i in range(w.display_box.count())]
+    assert labels == ["All displays", "MOCK-eDP-1", "MOCK-DP-1 + MOCK-HDMI-1 (mirrored)"]
+    w.cards["amber"].button.click()
+    w.display_box.setCurrentIndex(1)
+    w.display_box.activated.emit(1)
+    qapp.processEvents()
+    assert mock.current_ramp(63) == compute_ramp(baseline[63], get_preset("amber").settings(0.35))
+    assert mock.current_ramp(64) == baseline[64]
+
+
+def test_display_selector_hidden_with_one_display(qapp, spec, journal_dir, mock):
+    mock.set_topology([o for o in mock.outputs() if o.crtc_id == 63])
+    client, controller, w = _open(qapp, spec, journal_dir, 0)
+    try:
+        assert not w.display_row.isVisibleTo(w)
+        assert w.units_label.isVisibleTo(w) and "MOCK-eDP-1" in w.units_label.text()
+    finally:
+        controller.shutdown()
+        w.close()
+
+
+def test_hotplug_through_real_watchdog(qapp, spec, journal_dir, mock, baseline):
+    from chroma.models import Output
+
+    client, controller, w = build(spec, journal_dir, transition_seconds=0, topology_interval=0.1)
+    w.show()
+    controller.start()
+    try:
+        w.cards["amber"].button.click()
+        new65 = mock.current_ramp(64)
+        mock.set_topology(mock.outputs() + [Output("MOCK-DP-2", 65, 256, 104, "")], {65: new65})
+        QTest.qWait(400)  # the watchdog notices on its own
+        controller.heartbeat()  # what the GUI's heartbeat timer does every 2 s
+        qapp.processEvents()
+        assert w.display_box.count() == 4 and "MOCK-DP-2" in w.banner.text()
+        assert mock.current_ramp(65) == compute_ramp(new65, get_preset("amber").settings(0.35))
+    finally:
+        controller.shutdown()
+        w.close()
+    assert ramps(mock) == baseline
+
+
+def test_intensity_choice_saved_to_settings_file(ui, qapp, tmp_path):
+    import json
+
+    controller, w = ui
+    w.cards["violet"].button.click()
+    w.strength.setValue(55)
+    w._commit_strength()
+    qapp.processEvents()
+    config = tmp_path / "config" / "chroma"
+    doc = json.loads((config / "settings-mock.json").read_text())
+    assert doc["strength"] == 0.55 and doc["last_preset"] == "violet"
+    assert not (config / "settings.json").exists()  # the real display's file is untouched
+
+
+def test_window_starts_the_way_it_was_left(qapp, spec, journal_dir, mock, baseline):
+    client, controller, w = _open(qapp, spec, journal_dir, 0.3)
+    w.cards["deep_red"].button.click()
+    QTest.qWait(500)
+    controller.shutdown()
+    w.close()
+    assert ramps(mock) == baseline
+    client, controller, w = _open(qapp, spec, journal_dir, 0.3)  # next start: fades back in
+    try:
+        QTest.qWait(500)
+        assert w.cards["deep_red"].button.isChecked()
+        assert "restored from last time" in w.banner.text()
+        assert ramps(mock) == expected(baseline, get_preset("deep_red").settings(0.35))
+    finally:
+        controller.shutdown()
+        w.close()
 
 
 HIDPI_SCRIPT = r"""

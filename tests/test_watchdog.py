@@ -131,7 +131,7 @@ def test_pings_keep_session_alive(spec, mock, journal_dir):
         c.apply_filter(AMBER)
         for _ in range(6):
             time.sleep(0.3)
-            assert c.ping()
+            assert isinstance(c.ping(), int)
         assert c.alive
     finally:
         c.close()
@@ -190,7 +190,7 @@ def test_second_instance_refused(client, spec, journal_dir):
             other.open()
     finally:
         other.close()
-    assert client.ping()
+    assert isinstance(client.ping(), int)
 
 
 def _cpu_ticks(pid: int) -> int:

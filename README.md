@@ -4,10 +4,11 @@ Offline desktop colour filter for Linux Mint / Cinnamon on X11. It changes CRTC 
 ramps only. It never touches hardware brightness, DDC/CI or backlight, and it needs no
 network, account or root. **Not a medical device.**
 
-Status: **milestone 0.2 (palette experience)**. Design: [`CHROMA_SDD.md`](CHROMA_SDD.md).
+Status: **milestone 0.3 (personalization)**. Design: [`CHROMA_SDD.md`](CHROMA_SDD.md).
 Decisions and deviations from the SDD: [`docs/DECISIONS.md`](docs/DECISIONS.md).
 Test results: [`docs/MILESTONE_0.1_REPORT.md`](docs/MILESTONE_0.1_REPORT.md),
-[`docs/MILESTONE_0.2_REPORT.md`](docs/MILESTONE_0.2_REPORT.md).
+[`docs/MILESTONE_0.2_REPORT.md`](docs/MILESTONE_0.2_REPORT.md),
+[`docs/MILESTONE_0.3_REPORT.md`](docs/MILESTONE_0.3_REPORT.md).
 
 ## What it contains
 
@@ -27,7 +28,13 @@ Milestone 0.2, the palette experience:
 - fades of about 300 ms between settings; Reset (Ctrl+R) is always immediate
 - keyboard use: Tab, arrow keys across the grid, Return to apply
 
-Not yet: saved settings, custom palettes and monitor choice (0.3); tray and scheduler (0.4).
+Milestone 0.3, personalization (custom palettes were removed from the design by the owner):
+
+- CHROMA starts the way you left it: the last palette fades back in (press Reset before closing to start with original colours); settings in `~/.config/chroma/settings.json`
+- "Apply to: All displays / one display", shown only when two or more displays are connected
+- monitors plugged in or out while CHROMA runs are noticed within about 2 s, with the same safety rules as at startup
+
+Not yet: tray and scheduler (0.4).
 
 ## Install (development)
 
@@ -94,7 +101,8 @@ away. The journal and `chroma recover` remain for that case.
 - Screenshots and remote-desktop streams may not show gamma changes.
 - Software dimming lowers tonal precision and does not reduce backlight power.
 - The palette descriptions are the design document's draft text; their references have not been verified yet (SDD §11).
-- Settings are not saved yet: each start is neutral, at 35 % intensity.
+- Plugging monitors in and out has been tested on the mock backend only.
+- Starting the way you left it has no switch in the window; `"restore_last_filter_on_start": false` in the settings file turns it off.
 - Monochrome is unavailable, because gamma ramps cannot mix channels.
 - In 0.1, CHROMA notices another colour tool (Night Light, Redshift, colord) only when it next applies a filter or resets. It then suspends instead of fighting. Continuous detection is milestone 0.4.
 

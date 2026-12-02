@@ -2,8 +2,10 @@
 
 The copy lives in ``resources/palette_info.json``, separate from code. It is read-only
 reference text: loading or showing it never touches the display (A10). The text is
-taken verbatim from the SDD; ``tests/test_info.py`` enforces that, so any wording change
-has to go through the design document first.
+taken verbatim from ``docs/PALETTE_TEXTS.md``, approved by the owner (DECISIONS DC-3);
+``tests/test_info.py`` enforces that, so any wording change goes through that document
+first. Each palette has: what it does, why people choose it, an optional tip, and an
+availability note for palettes this version cannot apply.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from typing import Any, Mapping
 
 from chroma.models import ChromaError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_BYTES = 256 * 1024
 _TEXT_MAX = 2000
 
@@ -30,8 +32,9 @@ class InfoUnavailable(ChromaError):
 class PaletteInfo:
     key: str
     category: str
-    description: str
-    limitations: str
+    what: str
+    why: str
+    tip: str | None
     availability: str | None
     sources: tuple[str, ...]
 
@@ -77,8 +80,9 @@ def parse(raw: bytes) -> InfoBundle:
         out[key] = PaletteInfo(
             key=key,
             category=_text(entry, "category", where),  # type: ignore[arg-type]
-            description=_text(entry, "description", where),  # type: ignore[arg-type]
-            limitations=_text(entry, "limitations", where),  # type: ignore[arg-type]
+            what=_text(entry, "what", where),  # type: ignore[arg-type]
+            why=_text(entry, "why", where),  # type: ignore[arg-type]
+            tip=_text(entry, "tip", where, optional=True),
             availability=_text(entry, "availability", where, optional=True),
             sources=tuple(sources),
         )

@@ -11,6 +11,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
 from chroma import info as info_mod
 from chroma.controller import Controller, ViewState
 from chroma.presets import BUILTIN_PRESETS, PRESETS, Preset
+from chroma.settings import ALL_DISPLAYS
 from chroma.ui import theme
 from chroma.ui.palette_card import PaletteCard
 
@@ -62,20 +64,24 @@ class InfoPanel(QFrame):
         head.addWidget(self.close_btn)
         lay.addLayout(head)
 
-        self.category = QLabel()
-        self.category.setObjectName("infoCategory")
-        self.description = QLabel()
-        self.description.setObjectName("infoText")
-        self.limits_heading = QLabel("Limits")
-        self.limits_heading.setObjectName("infoHeading")
-        self.limitations = QLabel()
-        self.limitations.setObjectName("infoText")
-        self.availability = QLabel()
-        self.availability.setObjectName("infoHeading")
+        def part(heading: str) -> tuple[QLabel, QLabel]:
+            h = QLabel(heading)
+            h.setObjectName("infoHeading")
+            t = QLabel()
+            t.setObjectName("infoText")
+            return h, t
+
+        self.what_heading, self.what = part("What it does")
+        self.why_heading, self.why = part("Why people choose it")
+        self.tip_heading, self.tip = part("Tip")
+        self.availability_heading, self.availability = part("Not available yet")
         self.note = QLabel("Opening this panel does not apply the palette.")
         self.note.setObjectName("infoCategory")
-        for w in (self.category, self.description, self.limits_heading, self.limitations,
-                  self.availability, self.note):
+        self._optional = (self.why_heading, self.why, self.tip_heading, self.tip,
+                          self.availability_heading, self.availability)
+        for w in (self.what_heading, self.what, self.why_heading, self.why,
+                  self.tip_heading, self.tip, self.availability_heading, self.availability,
+                  self.note):
             w.setWordWrap(True)
             w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             lay.addWidget(w)
@@ -85,20 +91,20 @@ class InfoPanel(QFrame):
         self.key = preset.key
         self.title.setText(f"About {preset.name}")
         entry = self.bundle.palettes.get(preset.key) if self.bundle else None
+        self.what_heading.setText("What it does" if preset.available else "What it would do")
+        for w in self._optional:
+            w.hide()
         if entry is None:
-            self.category.setText(preset.category)
-            self.description.setText(self.error or "No information is available for this palette.")
-            self.limits_heading.hide()
-            self.limitations.hide()
+            self.what.setText(self.error or "No information is available for this palette.")
         else:
-            self.category.setText(f"Category: {entry.category}")
-            self.description.setText(entry.description)
-            self.limitations.setText(entry.limitations)
-            self.limits_heading.show()
-            self.limitations.show()
-        avail = entry.availability if entry else None
-        self.availability.setText(avail or "")
-        self.availability.setVisible(bool(avail))
+            self.what.setText(entry.what)
+            for heading, label, text in ((self.why_heading, self.why, entry.why),
+                                         (self.tip_heading, self.tip, entry.tip),
+                                         (self.availability_heading, self.availability,
+                                          entry.availability)):
+                label.setText(text or "")
+                heading.setVisible(bool(text))
+                label.setVisible(bool(text))
         self.setAccessibleName(f"Information about {preset.name}")
         self.show()
 
@@ -190,6 +196,23 @@ class MainWindow(QMainWindow):
         self.units_label.setAccessibleName("Controlled displays")
         self.units_label.setStyleSheet(f"color:{theme.MUTED};")
         layout.addWidget(self.units_label)
+
+        # Display choice: only shown when two or more displays can be adjusted, so a
+        # single-monitor desktop sees nothing new (owner rule: stay minimalist).
+        self.display_row = QWidget()
+        display_layout = QHBoxLayout(self.display_row)
+        display_layout.setContentsMargins(0, 0, 0, 0)
+        display_label = QLabel("&Apply to")
+        self.display_box = QComboBox()
+        self.display_box.setAccessibleName("Apply the filter to")
+        self.display_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        display_label.setBuddy(self.display_box)
+        display_layout.addWidget(display_label)
+        display_layout.addWidget(self.display_box, 1)
+        self.display_row.hide()
+        self.display_box.activated.connect(self._on_display)
+        layout.addWidget(self.display_row)
+        self._display_items: list[tuple[str, str]] = []
 
         # palette grid ---------------------------------------------------------
         grid_host = QWidget()
@@ -316,7 +339,7 @@ class MainWindow(QMainWindow):
         return t
 
     def _set_tab_order(self) -> None:
-        chain: list[QWidget] = []
+        chain: list[QWidget] = [self.display_box]
         for preset in BUILTIN_PRESETS:
             card = self.cards[preset.key]
             chain += [card.button, card.info_btn]
@@ -329,6 +352,11 @@ class MainWindow(QMainWindow):
 
     def _on_card(self, key: str) -> None:
         self.controller.select_preset(key)
+
+    def _on_display(self, index: int) -> None:
+        key = self.display_box.itemData(index)
+        if key is not None and key != self.controller.display:
+            self.controller.set_display(key)
 
     def _on_info(self, key: str, on: bool) -> None:
         if on:
@@ -404,6 +432,7 @@ class MainWindow(QMainWindow):
             )
         else:
             self.units_label.setText("Applies to: no controllable display")
+        self._render_displays(v)
 
         for key, card in self.cards.items():
             card.set_state(active=v.preset_key == key, can_apply=v.can_apply)
@@ -423,6 +452,26 @@ class MainWindow(QMainWindow):
             self._frame_timer.start()
         elif not v.animating:
             self._frame_timer.stop()
+
+    def _render_displays(self, v: ViewState) -> None:
+        several = len(v.displays) >= 2
+        self.display_row.setVisible(several)
+        self.units_label.setVisible(not several)
+        if not several:
+            return
+        items = [(ALL_DISPLAYS, "All displays")] + list(v.displays)
+        if items != self._display_items:
+            self.display_box.blockSignals(True)
+            self.display_box.clear()
+            for key, label in items:
+                self.display_box.addItem(label, key)
+            self.display_box.blockSignals(False)
+            self._display_items = items
+        idx = self.display_box.findData(v.display)
+        self.display_box.blockSignals(True)
+        self.display_box.setCurrentIndex(max(idx, 0))
+        self.display_box.blockSignals(False)
+        self.display_box.setEnabled(v.can_apply)
 
     @staticmethod
     def _sync_slider(slider: QSlider, label: QLabel, debounce: QTimer, value: float) -> None:

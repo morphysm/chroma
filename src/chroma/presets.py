@@ -22,7 +22,7 @@ class Preset:
     name: str
     swatch: str  # representative, not a calibrated light sample
     gains: tuple[float, float, float] | None  # None: not expressible as RGB gains
-    category: str
+    category: str  # card subtitle: when to use it (DC-3)
 
     @property
     def available(self) -> bool:
@@ -39,20 +39,20 @@ class Preset:
 
 
 BUILTIN_PRESETS: tuple[Preset, ...] = (
-    Preset("daylight", "Daylight", "#E5EFFF", (1.00, 1.00, 1.00), "Neutral reference"),
-    Preset("warm_ivory", "Warm Ivory", "#F3E2BE", (1.00, 0.91, 0.72), "Visual comfort"),
-    Preset("amber", "Amber", "#E6A14C", (1.00, 0.65, 0.20), "Circadian research"),
-    Preset("deep_red", "Deep Red", "#A82E30", (1.00, 0.10, 0.05), "Visual physiology"),
-    Preset("forest_green", "Forest Green", "#76A17B", (0.55, 1.00, 0.55), "Experimental research"),
+    Preset("daylight", "Daylight", "#E5EFFF", (1.00, 1.00, 1.00), "Your normal screen"),
+    Preset("warm_ivory", "Warm Ivory", "#F3E2BE", (1.00, 0.91, 0.72), "Reading and writing"),
+    Preset("amber", "Amber", "#E6A14C", (1.00, 0.65, 0.20), "Evening"),
+    Preset("deep_red", "Deep Red", "#A82E30", (1.00, 0.10, 0.05), "Night, in the dark"),
+    Preset("forest_green", "Forest Green", "#76A17B", (0.55, 1.00, 0.55), "Calm, restful"),
     Preset(
         "ocean_blue",
         "Ocean Blue",
         "#6896C4",
         (0.60, 0.78, 1.00),
-        "Light physiology / subjective associations",
+        "Daytime, cool",
     ),
-    Preset("violet", "Violet", "#9679B4", (0.85, 0.52, 1.00), "Traditional associations"),
-    Preset("monochrome", "Monochrome", "#999999", None, "Personal preference"),
+    Preset("violet", "Violet", "#9679B4", (0.85, 0.52, 1.00), "Calm, reflective"),
+    Preset("monochrome", "Monochrome", "#999999", None, "Focus"),
 )
 
 PRESETS = MappingProxyType({p.key: p for p in BUILTIN_PRESETS})

@@ -1,59 +1,66 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "review": {
     "status": "draft",
-    "note": "Educational copy is taken verbatim from CHROMA_SDD.md section 3 (tests enforce this). References have not been verified (SDD section 11), so no sources are cited yet."
+    "note": "Copy approved by the owner on 2026-12-02 (DECISIONS DC-3) and taken verbatim from docs/PALETTE_TEXTS.md (tests enforce this). References have not been verified (SDD section 11), so no sources are cited yet."
   },
   "footer": "Ordinary screen blue light has not been shown to cause retinal damage under normal use. Filters do not replace eye examinations, breaks, ergonomic adjustments or medical treatment. Stop using a filter if it causes discomfort. No palette is prescribed for a medical condition.",
   "palettes": {
     "daylight": {
-      "category": "Neutral reference",
-      "description": "Neutral colour balance preserves the desktop's original appearance.",
-      "limitations": "Daytime light exposure helps regulate the sleep–wake cycle, but this preset does not increase light output or replace outdoor daylight.",
+      "category": "Your normal screen",
+      "what": "Leaves the colours exactly as your screen normally shows them.",
+      "why": "It is the reference point. Switch between Daylight and any other palette to see exactly what that palette changes.",
+      "tip": "Combine it with Software dimming to darken the screen without adding any tint.",
       "sources": []
     },
     "warm_ivory": {
-      "category": "Visual comfort",
-      "description": "A warmer appearance may feel more comfortable for reading or writing. Individual preferences differ.",
-      "limitations": "Adjust screen brightness, font size and room lighting as needed; a warm filter has not been shown to prevent eye disease.",
+      "category": "Reading and writing",
+      "what": "Lowers the blue a little and the green slightly, like the warm white of paper under a lamp.",
+      "why": "A cold, blue-white screen can feel harsh during long reading or writing. Many people find a gentle warmth more pleasant, and colours still look close to normal.",
+      "tip": "A good all-day choice. Raise Intensity if you want it warmer.",
       "sources": []
     },
     "amber": {
-      "category": "Circadian research",
-      "description": "Reduces the relative output of the blue channel.",
-      "limitations": "Lower evening light exposure can support normal sleep timing, although the benefit depends on brightness, exposure duration and individual sensitivity. It does not guarantee better sleep.",
+      "category": "Evening",
+      "what": "Takes out much of the blue and some of the green, keeping reds and yellows, like lamplight. At full Intensity, most of the blue is gone.",
+      "why": "In the evening, bright blue-rich light tells the body clock it is still daytime. Removing that blue from the screen is the main reason people use warm filters after dark.",
+      "tip": "For the strongest effect, also lower the screen brightness and the room lights: the total amount of light matters as much as its colour.",
       "sources": []
     },
     "deep_red": {
-      "category": "Visual physiology",
-      "description": "Strongly attenuates the green and blue channels. Dim red lighting may help preserve dark adaptation.",
-      "limitations": "Use low brightness and avoid tasks requiring accurate colour discrimination. A red screen is not a red-light photobiomodulation device.",
+      "category": "Night, in the dark",
+      "what": "Keeps the red and, at full Intensity, removes almost all green and blue.",
+      "why": "Dim red light disturbs the eye's night vision the least, which is why astronomers and ship crews use red light in the dark. It is also the strongest way to take blue off the screen.",
+      "tip": "Use high Intensity with low monitor brightness. Colours look very different, so it suits reading at night, not photo or colour work.",
       "sources": []
     },
     "forest_green": {
-      "category": "Experimental research",
-      "description": "Green is often associated with calmness and nature.",
-      "limitations": "Experimental studies have investigated controlled green-light exposure for migraine and pain. An ordinary desktop filter is not equivalent to those protocols and is not an established treatment.",
+      "category": "Calm, restful",
+      "what": "Lowers red and blue and keeps green, giving the screen a soft green cast.",
+      "why": "The eye is most sensitive to green, so text stays clear even with red and blue turned down. Many people also find green restful: the colour of leaves and open landscape. Researchers are studying narrow-band green light for migraine and pain; those studies use special lamps, not screen filters.",
+      "tip": "Worth trying if warm palettes feel too yellow to you.",
       "sources": []
     },
     "ocean_blue": {
-      "category": "Light physiology / subjective associations",
-      "description": "Cool colours may be experienced as crisp or stimulating.",
-      "limitations": "Short-wavelength light can influence alertness and circadian timing, depending on exposure. This filter does not increase absolute blue output; avoid bright screens near bedtime.",
+      "category": "Daytime, cool",
+      "what": "Lowers red and some green and leaves blue unchanged, so the screen looks cooler. It never adds blue light.",
+      "why": "Many people find cool tones crisp and fresh, like clear daylight: a good match for daytime work.",
+      "tip": "Use it during the day. In the evening, switch to a warm palette such as Amber.",
       "sources": []
     },
     "violet": {
-      "category": "Traditional associations",
-      "description": "Violet is traditionally associated with reflection and contemplation.",
-      "limitations": "These associations are subjective and culturally variable. Specific medical benefits of a violet desktop filter have not been established.",
+      "category": "Calm, reflective",
+      "what": "Lowers green strongly and red a little, keeping blue, for a soft purple tone.",
+      "why": "Violet has long been linked with calm and reflection in art and tradition. Lowering green, the colour the eye sees as brightest, also makes the screen feel softer.",
+      "tip": "It keeps the blue, so for late evening choose Amber or Deep Red instead.",
       "sources": []
     },
     "monochrome": {
-      "category": "Personal preference",
-      "description": "Removing colour may reduce subjective visual distraction.",
-      "limitations": "This is a preference and accessibility option, not a medical treatment.",
-      "sources": [],
-      "availability": "Unavailable in this version: true grayscale needs a channel-mixing backend, which CHROMA does not have. It is never replaced by dimming."
+      "category": "Focus",
+      "what": "Show everything in shades of grey.",
+      "why": "Without colour, apps and pages grab less attention, so some people use greyscale to concentrate.",
+      "availability": "True grey needs a kind of colour control CHROMA does not have. CHROMA will not fake it with dimming.",
+      "sources": []
     }
   }
 }

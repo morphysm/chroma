@@ -32,7 +32,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from chroma.backends import BackendSpec, create_backend
 from chroma.models import (
@@ -46,9 +46,10 @@ from chroma.models import (
 from chroma.ramps import FilterSettings
 from chroma.session import OpenReport, OwnerSession, RestoreReport
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2  # 2: ping returns the display epoch; apply_settings
 DEFAULT_HEARTBEAT_INTERVAL = 2.0
 DEFAULT_HEARTBEAT_TIMEOUT = 15.0
+DEFAULT_TOPOLOGY_INTERVAL = 2.0  # read-only display check; no writes unless something changed
 MAX_LINE = 4 * 1024 * 1024
 log = logging.getLogger("chroma.watchdog")
 
@@ -59,10 +60,17 @@ log = logging.getLogger("chroma.watchdog")
 
 
 class _Server:
-    def __init__(self, sock: socket.socket, session: OwnerSession, heartbeat_timeout: float):
+    def __init__(
+        self,
+        sock: socket.socket,
+        session: OwnerSession,
+        heartbeat_timeout: float,
+        topology_interval: float = DEFAULT_TOPOLOGY_INTERVAL,
+    ):
         self.sock = sock
         self.session = session
         self.timeout = heartbeat_timeout
+        self.topology_interval = topology_interval
         self.buf = b""
         self.exit_reason = ""
         self.exit_code = 0
@@ -80,13 +88,21 @@ class _Server:
     def serve(self) -> int:
         self._install_signals()
         deadline = time.monotonic() + self.timeout
+        next_poll = time.monotonic() + self.topology_interval
         while not self.exit_reason:
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            remaining = deadline - now
             if remaining <= 0:
                 self._finish("heartbeat expired", code=0)
                 break
+            if self.topology_interval > 0 and now >= next_poll:
+                self._poll_topology()
+                next_poll = time.monotonic() + self.topology_interval
+            wait = remaining
+            if self.topology_interval > 0:
+                wait = max(0.0, min(remaining, next_poll - time.monotonic()))
             try:
-                ready, _, _ = select.select([self.sock, self._sig_r], [], [], remaining)
+                ready, _, _ = select.select([self.sock, self._sig_r], [], [], wait)
             except InterruptedError:  # pragma: no cover - PEP 475 retries
                 ready = []
             if self._signals or self._sig_r in ready:
@@ -111,6 +127,13 @@ class _Server:
                     line, self.buf = self.buf.split(b"\n", 1)
                     self._handle_line(line)
         return self.exit_code
+
+    def _poll_topology(self) -> None:
+        try:
+            if self.session.poll_topology():
+                log.info("display change handled: %s", self.session.last_event)
+        except Exception:  # noqa: BLE001 — a failed check must never kill the owner
+            log.exception("display check failed")
 
     def _drain_sig(self) -> None:
         try:
@@ -164,7 +187,7 @@ class _Server:
         if op == "hello":
             return {"protocol": PROTOCOL_VERSION, "pid": os.getpid()}
         if op == "ping":
-            return True
+            return s.ping()
         if op == "open":
             return s.open().to_dict()
         if op == "status":
@@ -175,6 +198,10 @@ class _Server:
             settings = FilterSettings.from_dict(p["settings"])
             crtcs = p.get("crtcs")
             return s.apply_filter(settings, crtcs)
+        if op == "apply_settings":
+            per_crtc = {int(k): FilterSettings.from_dict(v) for k, v in dict(p["settings"]).items()}
+            epoch = p.get("epoch")
+            return s.apply_settings(per_crtc, None if epoch is None else int(epoch))
         if op == "restore_all":
             return s.restore_all().to_dict()
         if op == "resume":
@@ -208,6 +235,7 @@ def run_watchdog(argv: Iterable[str]) -> int:
     ap.add_argument("--fd", type=int, required=True)
     ap.add_argument("--journal-dir", required=True)
     ap.add_argument("--heartbeat-timeout", type=float, default=DEFAULT_HEARTBEAT_TIMEOUT)
+    ap.add_argument("--topology-interval", type=float, default=DEFAULT_TOPOLOGY_INTERVAL)
     ap.add_argument("--backend", default="mock")
     ap.add_argument("--mock-state")
     ap.add_argument("--display")
@@ -222,7 +250,7 @@ def run_watchdog(argv: Iterable[str]) -> int:
     backend = create_backend(spec)
     session = OwnerSession(backend, journal_dir, supervised=True)
     log.info("watchdog started pid=%d backend=%s", os.getpid(), spec.name)
-    server = _Server(sock, session, a.heartbeat_timeout)
+    server = _Server(sock, session, a.heartbeat_timeout, a.topology_interval)
     try:
         return server.serve()
     finally:
@@ -249,12 +277,14 @@ class WatchdogClient:
         journal_dir: Path | str,
         *,
         heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT,
+        topology_interval: float = DEFAULT_TOPOLOGY_INTERVAL,
         request_timeout: float = 10.0,
         python: str | None = None,
     ):
         self.spec = spec
         self.journal_dir = Path(journal_dir)
         self.heartbeat_timeout = heartbeat_timeout
+        self.topology_interval = topology_interval
         self.request_timeout = request_timeout
         self.python = python or sys.executable
         self.proc: subprocess.Popen | None = None
@@ -273,6 +303,7 @@ class WatchdogClient:
             "--fd", str(child.fileno()),
             "--journal-dir", str(self.journal_dir),
             "--heartbeat-timeout", str(self.heartbeat_timeout),
+            "--topology-interval", str(self.topology_interval),
             *self.spec.to_args(),
         ]
         try:
@@ -358,6 +389,10 @@ class WatchdogClient:
         return list(self._call("apply_filter", settings=settings.to_dict(),
                                crtcs=None if crtcs is None else list(crtcs)))
 
+    def apply_settings(self, per_crtc: Mapping[int, FilterSettings], epoch: int | None = None) -> list[int]:
+        return list(self._call("apply_settings", epoch=epoch,
+                               settings={str(c): st.to_dict() for c, st in per_crtc.items()}))
+
     def restore_all(self) -> RestoreReport:
         return RestoreReport.from_dict(self._call("restore_all"))
 
@@ -370,8 +405,8 @@ class WatchdogClient:
     def status(self) -> dict[str, Any]:
         return self._call("status")
 
-    def ping(self) -> bool:
-        return bool(self._call("ping"))
+    def ping(self) -> int:
+        return int(self._call("ping"))
 
     def close(self, restore: bool = True, wait: float = 5.0) -> RestoreReport | None:
         """Orderly shutdown. Falls back to SIGTERM (the watchdog restores on it)."""

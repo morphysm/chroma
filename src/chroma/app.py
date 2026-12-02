@@ -10,7 +10,8 @@ from pathlib import Path
 
 from chroma.backends import BackendSpec
 from chroma.controller import TRANSITION_SECONDS, Controller
-from chroma.watchdog import WatchdogClient, run_recovery_process
+from chroma.settings import SettingsStore, settings_path_for
+from chroma.watchdog import DEFAULT_TOPOLOGY_INTERVAL, WatchdogClient, run_recovery_process
 
 
 def _install_unix_signal_bridge(app) -> None:
@@ -73,16 +74,21 @@ def build(
     *,
     heartbeat_timeout: float = 15.0,
     transition_seconds: float = TRANSITION_SECONDS,
+    topology_interval: float = DEFAULT_TOPOLOGY_INTERVAL,
+    settings_store: SettingsStore | None = None,
 ):
     """Create controller + window (no event loop). Used by run_gui and the UI tests."""
     from chroma.ui.main_window import MainWindow
 
-    client = WatchdogClient(spec, journal_dir, heartbeat_timeout=heartbeat_timeout)
+    client = WatchdogClient(spec, journal_dir, heartbeat_timeout=heartbeat_timeout,
+                            topology_interval=topology_interval)
     controller = Controller(
         client,
         start_session=client.start,
         recovery_runner=lambda: run_recovery_process(spec, journal_dir),
         transition_seconds=transition_seconds,
+        settings_store=settings_store if settings_store is not None
+        else SettingsStore(settings_path_for(spec.name)),
     )
     window = MainWindow(controller, backend_name=spec.name)
     return client, controller, window

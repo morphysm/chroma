@@ -1,7 +1,7 @@
 """One palette tile in the 2×4 grid, plus its information button.
 
-The card shows a representative swatch (not a calibrated light sample), the name, the
-educational category and, as text, whether it is active or unavailable. Selection is
+The card shows a representative swatch (not a calibrated light sample), the name, a
+short subtitle saying when to use it and, as text, whether it is active or unavailable. Selection is
 shown with an outline *and* a "✓ Active" label, never by colour alone (SDD §2).
 
 The information button only opens the shared information panel. It never applies a

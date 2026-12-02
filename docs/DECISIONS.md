@@ -1,4 +1,4 @@
-# Architecture decisions and SDD deviations — milestones 0.1 and 0.2
+# Architecture decisions and SDD deviations — milestones 0.1 to 0.3
 
 Each entry gives the decision and the reason for it. The SDD itself is unchanged.
 
@@ -112,7 +112,7 @@ It can simulate failing CRTCs, foreign ramp changes, hotplug and unsupported ses
 | D9 | §2 UI | *(0.1 only; replaced in 0.2, see section D)* 0.1 UI is a combo box, a strength slider and Reset; no grid, dimming slider, info panels or 300 ms transitions | Those are milestone 0.2. Monochrome is listed but disabled (A15) |
 | D10 | §8 "PySide6" | Dependency is `PySide6-Essentials` | Only QtCore/QtGui/QtWidgets are used. The meta-package adds WebEngine/Addons (~0.5 GB) |
 | D11 | §5 coexistence | Foreign changes are detected at apply/reset time only; no polling, no Night Light/colord state query | Continuous detection is milestone 0.4; polling would also violate A18 |
-| D12 | §4 topology | Changes are detected at apply/reset time; no RandR event subscription | Hotplug handling is milestone 0.3 |
+| D12 | §4 topology | *(0.1 only; replaced in 0.3, see ADR-21)* Changes are detected at apply/reset time; no RandR event subscription | Hotplug handling is milestone 0.3 |
 | D13 | §4 Xwayland | Refused by `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland`, or an output name starting with `XWAYLAND` | Physical outputs cannot be verified there |
 
 ## C. Unresolved technical constraints
@@ -170,7 +170,7 @@ UI again, and adds "Kept: …" to the error message. If that write also fails, t
 message says to press Reset. An external change during a fade suspends, as before
 (ADR-09). A lost watchdog cancels the fade and runs recovery (ADR-07).
 
-**ADR-17: Educational copy is a separate, checked data file.**
+**ADR-17: Educational copy is a separate, checked data file.** *(Text source and fields changed by DC-3.)*
 `src/chroma/resources/palette_info.json` holds, for each palette, the category, a
 description, the limitations and a `sources` list.
 - The text is the SDD §3 copy, word for word. Each paragraph is split at a sentence
@@ -196,8 +196,8 @@ description, the limitations and a `sources` list.
 
 | # | SDD | 0.2 implementation | Why |
 |---|---|---|---|
-| D14 | §11 "category, evidence limitations and optional source references" | `category`, `description`, `limitations` (SDD sentences, split), `sources: []` | Rewording the copy would mean writing new health claims. The SDD's own sentences already state the limits |
-| D15 | §3 Monochrome text | The UI omits the SDD's implementation instructions ("mark unavailable…", "Never silently substitute…") and shows an availability note in their place: "Unavailable in this version: true grayscale needs a channel-mixing backend, which CHROMA does not have. It is never replaced by dimming." | Those sentences are developer instructions, not user copy. The note wording is new, not from the SDD |
+| D14 | *(superseded by DC-3)* §11 "category, evidence limitations and optional source references" | `category`, `description`, `limitations` (SDD sentences, split), `sources: []` | Rewording the copy would mean writing new health claims. The SDD's own sentences already state the limits |
+| D15 | *(superseded by DC-3)* §3 Monochrome text | The UI omits the SDD's implementation instructions ("mark unavailable…", "Never silently substitute…") and shows an availability note in their place: "Unavailable in this version: true grayscale needs a channel-mixing backend, which CHROMA does not have. It is never replaced by dimming." | Those sentences are developer instructions, not user copy. The note wording is new, not from the SDD |
 | D16 | §2 "two-by-four palette grid" | 2 rows × 4 columns | Fits a compact, wide window. The SDD does not say which way round |
 | D17 | §2 | Clicking the active card does nothing; "no palette" is reached with Reset | Avoids a hidden toggle. Daylight already looks identical to no palette |
 | D18 | §2 | Reset also returns dimming to 100 % | The SDD does not say. Reset means "back to the original" |
@@ -215,3 +215,124 @@ description, the limitations and a `sources` list.
    `chroma --version` reads the source and says 0.2.0.dev0.
 10. No screen reader (Orca) test has been run; only Qt's accessibility properties were
     checked. A full accessibility review is milestone 0.5.
+
+## E. Owner-approved design changes
+
+**DC-1 (2026-12-02): custom palettes are removed.** The owner wants the window to stay
+minimalist, as in 0.2. Removed: custom RGB palettes (SDD §1 scope, §7 "Custom
+palettes", the `custom_palettes` settings key, and the "custom palettes" part of §9
+milestone 0.3). The SDD file itself is unchanged; this entry overrides it on that
+point. Owner rule recorded at the same time: new features stay out of sight unless
+needed.
+
+**DC-2 (2026-12-02): CHROMA starts the way it was left.** The owner: "I want restore in
+the start, it's important." SDD §2 says the default startup is a neutral desktop.
+Now, at start, the last palette, intensity, dimming and display choice are applied
+again, with the normal fade. Pressing Reset before closing means the next start is
+neutral. The very first start (nothing saved) is still neutral, so A01 holds for a
+fresh install. There is no switch in the window, by the owner's minimalism rule;
+`"restore_last_filter_on_start": false` in the settings file turns it off.
+Safety is unchanged: any stale journal is resolved first, and the filter is applied
+through the same supervised session as a click. The mock backend keeps its own
+settings file (`settings-mock.json`), so a simulated session never decides what the
+real screen shows at start.
+
+**DC-3 (2026-12-02): new palette texts.** The owner found the SDD §3 texts read as if
+the app were useless: each panel was mostly a disclaimer, and positive facts sat under
+a heading called "Limits". The owner approved a rewrite (`docs/PALETTE_TEXTS.md`),
+which replaces SDD §3's educational copy:
+- Each info panel has three parts: *What it does* (matches the real channel gains),
+  *Why people choose it*, and *Tip*. Monochrome has *What it would do* and *Not
+  available yet* instead of a tip. The category line and the "Limits" heading are gone.
+- Card subtitles say when to use a palette (Amber: "Evening", Deep Red: "Night, in the
+  dark", …) instead of a research category.
+- Forest Green keeps one neutral sentence on green-light migraine and pain studies
+  (owner decision): those studies use special lamps, not screen filters.
+- The medical cautions stay once, in the footer, which is unchanged (still verbatim
+  from the SDD).
+- SDD §11's limits still hold and are now enforced by a test: no words claiming
+  prevention, treatment, cure, relief, hormones, guarantees, prescriptions, diagnosis
+  or Kelvin values. Sources are still not cited; they must be verified before a
+  public release.
+- `palette_info.json` schema 2 (`what`, `why`, optional `tip`, optional
+  `availability`). `tests/test_info.py` now checks it word for word against
+  `docs/PALETTE_TEXTS.md` instead of the SDD.
+
+## F. Milestone 0.3 decisions
+
+**ADR-19: Settings file.** `$XDG_CONFIG_HOME/chroma/settings.json` (or
+`~/.config/chroma/settings.json`) for the real display; `settings-mock.json` for the
+mock. Schema version 2. Fields: `last_preset`, `strength`, `dimming`,
+`restore_last_filter_on_start` (default true, DC-2), `display`. Version 1 existed only
+during 0.3 development; its restore value could not be chosen by the user, so
+version-1 files are read with restore on and rewritten as version 2.
+- Writes are atomic: a 0600 temp file, fsync, then rename, in a 0700 directory. A
+  file is written only when something changed.
+- An invalid field falls back to its default; the other fields are kept (A11).
+- A file that cannot be parsed is renamed to `settings.json.damaged` (one copy kept)
+  and defaults are used; the next save writes a clean file.
+- A file from a newer CHROMA (higher schema version) is never overwritten. Neither
+  is a symlink, which is not followed either.
+- Keys this version does not know are preserved on save.
+- Settings are saved only after a user action has finished: a fade that completed,
+  a change with nothing to fade, or Reset. Crashes, hotplug and recovery are never
+  saved as choices.
+- Start: the last palette, intensity, dimming and display choice fade in (DC-2). After
+  Reset, or on the very first start, the start is neutral (A01).
+
+**ADR-20: Display choice.** The filter applies to "All displays" or to one display.
+- A display is remembered by its output names and EDID hashes (`models.unit_key`),
+  never by CRTC or output IDs, which can change after a re-login or hotplug (SDD §4).
+- Displays that are not chosen return to their original ramp, through the same fade.
+- The selector is shown only when two or more displays can be adjusted.
+- If the chosen display disappears, the filter is never moved to a monitor the user
+  did not pick. If it carried a filter, the recovery path applies (ADR-21) and the
+  choice is kept for when it comes back. Otherwise the choice returns to "All
+  displays", and any palette is switched off.
+
+**ADR-21: Display changes are noticed by a read-only check every 2 s.** The watchdog
+re-reads the output list (`XRRGetScreenResourcesCurrent`, output info, EDID; no gamma
+reads or writes) between requests, at most every 2 s. A change is handled at once,
+even when the GUI is idle:
+- An owned display that is unchanged (same CRTC, gamma size, outputs, EDID) keeps its
+  filter and its baseline. Its ramp is checked: if it is back at the original it is
+  no longer owned; if it is anything else, CHROMA suspends (ADR-09).
+- Every other display gets a fresh capture. The session never writes to a newly
+  connected display on its own.
+- If an owned display changed or disappeared, it cannot be verified: the unchanged
+  owned displays are restored, its journal record is kept, and the session needs
+  recovery (ADR-10). That is retried automatically whenever the displays change
+  again, using the same rule as at startup (restore only a provably-owned ramp on the
+  same display).
+- While suspended, the check does nothing; the user's Resume or Reset decides.
+- Reset after a change still restores every owned display.
+Measured idle CPU with the check: watchdog ≤ 0.1 %.
+
+**ADR-22: Display epoch.** The session counts display generations (`epoch`). `ping`
+returns it, so the GUI's 2 s heartbeat notices changes the watchdog handled, without a
+heavier call. Every apply carries the epoch its targets were computed for; if the
+displays changed meanwhile, nothing is written and `TopologyChanged` is raised. The
+controller then refreshes and fades the displays to the current choice. A newly
+connected display therefore gets the filter (from its fresh capture) only when the
+choice is "All displays". Watchdog protocol version 2.
+
+| # | SDD | 0.3 implementation | Why |
+|---|---|---|---|
+| D22 | §7 example settings | `tray_enabled`, `schedule` and `custom_palettes` are not written | Tray and schedule are milestone 0.4; custom palettes were removed (DC-1). Unknown keys are preserved |
+| D23 | §7 `restore_last_filter_on_start` (example: false) | Default true (DC-2); no switch in the window; it can be turned off in the file | Owner decisions DC-2 and the minimalism rule |
+| D24 | §4 "restore still-valid owned ramps" on topology change | Still-valid owned displays keep their filter (and stay restorable) instead of being reset; they are restored at once only when another owned display became unverifiable | Plugging in a second monitor should not remove the filter from the first. Safety is unchanged: ownership and baselines are kept, and Reset restores them |
+| D25 | §2 "monitor selector" | One choice: all displays or one display. No per-display palettes | Minimal UI; per-display palettes are not in the SDD |
+| D26 | §4 topology detection | A 2 s read-only check instead of RandR event subscription | Same behaviour on the mock and X11, fully testable, ≤ 0.1 % CPU. RandR events can replace it later (0.5) |
+
+### Unresolved in 0.3
+
+11. **Hotplug has not been tested on real hardware.** There is one monitor here, and Xvfb
+    cannot hotplug. All hotplug behaviour is tested on the mock only. Unknown on the
+    real machine: whether the X server keeps a CRTC's gamma ramp when its monitor is
+    unplugged and plugged back, and whether the monitor's standby drops the HDMI
+    connection. If it does, that triggers the recovery path, and the automatic retry
+    when the monitor wakes.
+12. Calibration race on a newly connected display: if a colour daemon loads a
+    calibration after CHROMA's capture, the next change sees a foreign ramp and
+    suspends. That is safe (CHROMA does not fight), but the user has to choose Resume.
+13. Restore at start can only be turned off by editing the settings file (DC-2).
