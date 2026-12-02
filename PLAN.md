@@ -46,6 +46,7 @@ Full decision record: `docs/DECISIONS.md`. Earlier, longer PLAN: `git show 099a4
 - `xwininfo` map state to judge visibility: lists unmapped windows; use `WM_STATE` under a window manager.
 - Xvfb conflict check starting from a zero ramp: false negative; set gamma 1:1:1 first.
 - Installing over the old `chroma` package: it was on hold; `sudo apt-mark unhold chroma` first.
+- Treating `.gitmodules` as a real file: it exists only inside sandboxed commands (Claude Code's sandbox puts an empty placeholder there); outside, there is no such file. Ignore it in `git status`.
 - Tray icon plus eye; keep-running option: removed by the owner (see Decisions).
 
 ## Open bugs
@@ -54,7 +55,6 @@ Full decision record: `docs/DECISIONS.md`. Earlier, longer PLAN: `git show 099a4
 - Unverified on hardware: sleep/wake, monitor hotplug, calibration race (`docs/DECISIONS.md` items 11, 12, 15).
 - Unverified: screen reader (Orca) use (item 10).
 - 0.4.5 not installed by the owner (only the licence notice changed from 0.4.4).
-- `.gitmodules` untracked in the project root: not made in this session, unreadable from the sandbox, contents unknown.
 
 ## Next 3 steps
 
