@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from chroma.backends import BackendSpec
-from chroma.controller import Controller
+from chroma.controller import TRANSITION_SECONDS, Controller
 from chroma.watchdog import WatchdogClient, run_recovery_process
 
 
@@ -43,30 +43,37 @@ def _install_unix_signal_bridge(app) -> None:
 def apply_dark_palette(app) -> None:
     from PySide6.QtGui import QColor, QPalette
 
+    from chroma.ui import theme
+
     app.setStyle("Fusion")
     pal = QPalette()
     roles = {
-        QPalette.ColorRole.Window: "#1e1f22",
-        QPalette.ColorRole.WindowText: "#e6e6e6",
-        QPalette.ColorRole.Base: "#141517",
-        QPalette.ColorRole.AlternateBase: "#26282c",
-        QPalette.ColorRole.Text: "#e6e6e6",
-        QPalette.ColorRole.Button: "#2b2d31",
-        QPalette.ColorRole.ButtonText: "#e6e6e6",
-        QPalette.ColorRole.Highlight: "#5b8def",
+        QPalette.ColorRole.Window: theme.WINDOW,
+        QPalette.ColorRole.WindowText: theme.TEXT,
+        QPalette.ColorRole.Base: theme.BASE,
+        QPalette.ColorRole.AlternateBase: theme.SURFACE,
+        QPalette.ColorRole.Text: theme.TEXT,
+        QPalette.ColorRole.Button: theme.BUTTON,
+        QPalette.ColorRole.ButtonText: theme.TEXT,
+        QPalette.ColorRole.Highlight: theme.HIGHLIGHT,
         QPalette.ColorRole.HighlightedText: "#ffffff",
-        QPalette.ColorRole.ToolTipBase: "#2b2d31",
-        QPalette.ColorRole.ToolTipText: "#e6e6e6",
+        QPalette.ColorRole.ToolTipBase: theme.BUTTON,
+        QPalette.ColorRole.ToolTipText: theme.TEXT,
     }
     for role, colour in roles.items():
         pal.setColor(role, QColor(colour))
-    pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor("#7a7a7a"))
-    pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor("#7a7a7a"))
-    pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor("#7a7a7a"))
+    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText, QPalette.ColorRole.WindowText):
+        pal.setColor(QPalette.ColorGroup.Disabled, role, QColor(theme.DISABLED_TEXT))
     app.setPalette(pal)
 
 
-def build(spec: BackendSpec, journal_dir: Path, *, heartbeat_timeout: float = 15.0):
+def build(
+    spec: BackendSpec,
+    journal_dir: Path,
+    *,
+    heartbeat_timeout: float = 15.0,
+    transition_seconds: float = TRANSITION_SECONDS,
+):
     """Create controller + window (no event loop). Used by run_gui and the UI tests."""
     from chroma.ui.main_window import MainWindow
 
@@ -75,6 +82,7 @@ def build(spec: BackendSpec, journal_dir: Path, *, heartbeat_timeout: float = 15
         client,
         start_session=client.start,
         recovery_runner=lambda: run_recovery_process(spec, journal_dir),
+        transition_seconds=transition_seconds,
     )
     window = MainWindow(controller, backend_name=spec.name)
     return client, controller, window

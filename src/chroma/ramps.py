@@ -117,3 +117,44 @@ def compute_ramp(baseline: GammaRamp, settings: FilterSettings) -> GammaRamp:
         _scale_channel(baseline.green, ks[1]),
         _scale_channel(baseline.blue, ks[2]),
     )
+
+
+NEUTRAL = FilterSettings((1.0, 1.0, 1.0), 0.0, 1.0)
+
+
+def channel_factors(settings: FilterSettings) -> tuple[float, float, float]:
+    """Per-channel multipliers this setting applies to the baseline."""
+    return tuple(  # type: ignore[return-value]
+        channel_factor(g, settings.strength, settings.dimming) for g in settings.gains
+    )
+
+
+def same_output(a: FilterSettings, b: FilterSettings) -> bool:
+    """True if both settings produce identical ramps from any baseline."""
+    return channel_factors(a) == channel_factors(b)
+
+
+def _clamp(x: float, lo: float, hi: float) -> float:
+    return lo if x < lo else hi if x > hi else x
+
+
+def blend(a: FilterSettings, b: FilterSettings, t: float) -> FilterSettings:
+    """Intermediate setting for a transition from ``a`` (t=0) to ``b`` (t=1).
+
+    Each channel's multiplier moves linearly: factor(t) = (1-t)·factor(a) + t·factor(b),
+    so a fade never overshoots or reverses on any channel. The result is expressed as
+    strength 1 with gains = factor / dimming. Those gains are a weighted average of the
+    two effective gains (1 - s·(1-g)), so they stay within the validated range.
+
+    Callers apply ``a`` and ``b`` themselves at the end points: a blend is only for the
+    frames in between, and the final frame is always the exact target setting.
+    """
+    t = _clamp(float(t), 0.0, 1.0)
+    wa = (1.0 - t) * a.dimming
+    wb = t * b.dimming
+    dim = wa + wb  # >= DIMMING_MIN > 0
+    gain_min = min(a.gain_min, b.gain_min)
+    ea = [1.0 - a.strength * (1.0 - g) for g in a.gains]
+    eb = [1.0 - b.strength * (1.0 - g) for g in b.gains]
+    gains = tuple(_clamp((wa * x + wb * y) / dim, gain_min, GAIN_MAX) for x, y in zip(ea, eb))
+    return FilterSettings(gains, 1.0, _clamp(dim, DIMMING_MIN, DIMMING_MAX), gain_min=gain_min)  # type: ignore[arg-type]

@@ -5,10 +5,17 @@ The controller holds what the user chose (preset, strength, dimming), turns it i
 itself; the owner session derives them from the captured baselines.
 
 Startup is neutral: no filter until the user picks a palette (SDD §2, A01).
+
+Changes fade over about 300 ms (SDD §2). The controller owns the fade: ``tick()``
+applies the next frame, and the UI calls it from a timer while ``view().animating``
+is true. Every frame goes through the same owner session (journal, read-back,
+rollback). The last frame is always the exact target setting, never a blend. Reset
+cancels any fade and restores the baseline in one step.
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -24,8 +31,17 @@ from chroma.models import (
     WatchdogUnavailable,
     unit_from_dict,
 )
-from chroma.presets import DEFAULT_STRENGTH, Preset, get_preset
-from chroma.ramps import DIMMING_MAX, DIMMING_MIN, STRENGTH_MAX, STRENGTH_MIN
+from chroma.presets import DEFAULT_STRENGTH, get_preset
+from chroma.ramps import (
+    DIMMING_MAX,
+    DIMMING_MIN,
+    NEUTRAL,
+    STRENGTH_MAX,
+    STRENGTH_MIN,
+    FilterSettings,
+    blend,
+    same_output,
+)
 from chroma.session import (
     READY,
     RECOVERY_REQUIRED,
@@ -41,6 +57,40 @@ CLOSED = "closed"
 
 INFO, WARNING, ERROR = "info", "warning", "error"
 
+TRANSITION_SECONDS = 0.3  # SDD §2: "interpolate transitions over about 300 ms"
+
+
+@dataclass(frozen=True)
+class Selection:
+    """What the user chose. ``preset_key`` None means no palette (dimming may still apply)."""
+
+    preset_key: str | None
+    strength: float
+    dimming: float
+
+    def settings(self) -> FilterSettings:
+        if self.preset_key is None:
+            return FilterSettings((1.0, 1.0, 1.0), 0.0, self.dimming)
+        return get_preset(self.preset_key).settings(self.strength, self.dimming)
+
+    def describe(self) -> str:
+        dim = "" if self.dimming >= 1.0 else f", dimmed to {round(self.dimming * 100)}%"
+        if self.preset_key is None:
+            return f"No palette{dim}" if dim else "Original colours"
+        return f"{get_preset(self.preset_key).name} at {round(self.strength * 100)}%{dim}"
+
+
+@dataclass
+class _Fade:
+    start: FilterSettings
+    target: FilterSettings
+    t0: float
+    duration: float
+
+
+def _ease(p: float) -> float:
+    return p * p * (3.0 - 2.0 * p)  # smoothstep: gentle start and end, no overshoot
+
 
 @dataclass
 class ViewState:
@@ -51,10 +101,11 @@ class ViewState:
     level: str
     capabilities: Capabilities | None
     units: list[ControlUnit]
-    preset_key: str | None  # active palette; None = neutral
+    preset_key: str | None  # active palette; None = no palette
     strength: float  # last explicitly selected strength
     dimming: float
     can_apply: bool
+    animating: bool = False  # a fade is in progress; the UI should call tick()
     recovery: dict[str, Any] | None = None
     actions: list[str] = field(default_factory=list)  # extra actions the UI may offer
 
@@ -66,6 +117,8 @@ class Controller:
         *,
         start_session: Callable[[], Any] | None = None,
         recovery_runner: Callable[[], dict[str, Any]] | None = None,
+        transition_seconds: float = TRANSITION_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.session = session
         self._start_session = start_session
@@ -81,6 +134,11 @@ class Controller:
         self.recovery: dict[str, Any] | None = None
         self._listeners: list[Callable[[ViewState], None]] = []
         self._closed = False
+        self.transition_seconds = max(0.0, float(transition_seconds))
+        self._clock = clock
+        self._fade: _Fade | None = None
+        self._shown: FilterSettings = NEUTRAL  # what the display shows now, relative to baseline
+        self._committed = Selection(None, self.strength, 1.0)  # last selection fully applied
 
     # observers ---------------------------------------------------------------
 
@@ -103,6 +161,7 @@ class Controller:
             strength=self.strength,
             dimming=self.dimming,
             can_apply=self.session_state == READY,
+            animating=self._fade is not None,
             recovery=self.recovery,
             actions=actions,
         )
@@ -157,6 +216,7 @@ class Controller:
         if self._closed:
             return
         self._closed = True
+        self._fade = None
         try:
             self.session.close(restore=True)
         except ChromaError:
@@ -164,6 +224,10 @@ class Controller:
         self.session_state = CLOSED
 
     # user actions ------------------------------------------------------------
+
+    @property
+    def selection(self) -> Selection:
+        return Selection(self.preset_key, self.strength, self.dimming)
 
     def select_preset(self, key: str) -> bool:
         preset = get_preset(key)
@@ -176,23 +240,17 @@ class Controller:
             )
             self._notify()
             return False
-        return self._apply(preset, self.strength, self.dimming)
+        return self._change(Selection(key, self.strength, self.dimming))
 
     def set_strength(self, value: float) -> bool:
         value = self._check("strength", value, STRENGTH_MIN, STRENGTH_MAX)
-        if self.preset_key is None:
-            self.strength = value
-            self._notify()
-            return True
-        return self._apply(get_preset(self.preset_key), value, self.dimming)
+        return self._change(Selection(self.preset_key, value, self.dimming))
 
     def set_dimming(self, value: float) -> bool:
+        """Software dimming of the colour signal (50–100 %). Works with or without a
+        palette. Never touches hardware brightness or the backlight."""
         value = self._check("dimming", value, DIMMING_MIN, DIMMING_MAX)
-        if self.preset_key is None:
-            self.dimming = value
-            self._notify()
-            return True
-        return self._apply(get_preset(self.preset_key), self.strength, value)
+        return self._change(Selection(self.preset_key, self.strength, value))
 
     @staticmethod
     def _check(name: str, value: float, lo: float, hi: float) -> float:
@@ -204,55 +262,141 @@ class Controller:
             raise ValidationError(f"{name} {v} outside [{lo}, {hi}]")
         return v
 
-    def _apply(self, preset: Preset, strength: float, dimming: float) -> bool:
+    def _set_selection(self, sel: Selection) -> None:
+        self.preset_key, self.strength, self.dimming = sel.preset_key, sel.strength, sel.dimming
+
+    def _change(self, sel: Selection) -> bool:
         try:
-            settings = preset.settings(strength, dimming)
+            target = sel.settings()
         except (PresetUnavailable, ValidationError) as exc:
             self._say(str(exc), WARNING)
             self._notify()
             return False
+        if self._fade is None and same_output(target, self._shown):
+            # Nothing on the display changes (e.g. strength while no palette is active).
+            self._set_selection(sel)
+            self._committed = sel
+            self._say(sel.describe(), INFO)
+            self._notify()
+            return True
         if self.session_state != READY:
             self._say(self.message or "Display changes are not available.", self.level)
             self._notify()
             return False
-        try:
-            self.session.apply_filter(settings)
-        except WatchdogUnavailable as exc:
-            self._on_watchdog_lost(str(exc))
+        self._set_selection(sel)
+        self._say(sel.describe(), INFO)
+        if self.transition_seconds <= 0.0:
+            ok = self._frame(target, final=True)
             self._notify()
-            return False
-        except TopologyChanged as exc:
-            self.preset_key = None
-            self._sync()
-            self._say(str(exc), WARNING)
-            self._notify()
-            return False
-        except ExternalChangeDetected as exc:
-            self._sync()
-            self._say(str(exc), WARNING)
-            self._notify()
-            return False
-        except ApplyFailed as exc:
-            # Rolled back to the previous state: keep showing the previous selection.
-            self._sync()
-            self._say(str(exc), ERROR)
-            self._notify()
-            return False
-        except ChromaError as exc:
-            self._sync()
-            self._say(str(exc), ERROR)
-            self._notify()
-            return False
-        self.preset_key = preset.key
-        self.strength = strength
-        self.dimming = dimming
-        self._say(f"{preset.name} at {round(strength * 100)}%", INFO)
+            return ok
+        # Start (or retarget) a fade from whatever the display shows right now.
+        self._fade = _Fade(self._shown, target, self._clock(), self.transition_seconds)
         self._notify()
         return True
 
-    def reset(self) -> bool:
-        """Immediate restore of the captured baseline (no transition)."""
+    def tick(self) -> bool:
+        """Apply the next fade frame. Returns True while the fade continues."""
+        fade = self._fade
+        if fade is None:
+            return False
+        p = (self._clock() - fade.t0) / fade.duration
+        if p >= 1.0:
+            self._fade = None
+            self._frame(fade.target, final=True)
+            self._notify()
+            return False
+        frame = blend(fade.start, fade.target, _ease(max(0.0, p)))
+        if same_output(frame, self._shown):
+            return True
+        if not self._frame(frame, final=False):
+            self._notify()
+            return False
+        return True
+
+    def finish_transition(self) -> None:
+        """Jump to the end of a running fade (exact target, one write)."""
+        if self._fade is not None:
+            self._fade.duration = 1e-9
+            self._fade.t0 = self._clock() - 1.0
+            self.tick()
+
+    def _frame(self, settings: FilterSettings, *, final: bool) -> bool:
+        """Apply one frame through the session. On error: stop the fade, explain, and
+        leave the controller describing what the display really shows."""
+        try:
+            self.session.apply_filter(settings)
+        except WatchdogUnavailable as exc:
+            self._fade = None
+            self._on_watchdog_lost(str(exc))
+            return False
+        except TopologyChanged as exc:
+            # The session restored what it could and recaptured (or needs recovery).
+            self._fade = None
+            self._forget_selection()
+            self._sync()
+            self._say(str(exc), WARNING)
+            return False
+        except ExternalChangeDetected as exc:
+            self._fade = None
+            self._set_selection(self._committed)
+            self._sync()
+            self._say(str(exc), WARNING)
+            return False
+        except ApplyFailed as exc:
+            # The session rolled back to the previous frame. Go back to the last
+            # selection that was fully applied, so the screen matches the UI again.
+            self._fade = None
+            self._sync()
+            self._say(str(exc), ERROR)
+            self._fall_back()
+            return False
+        except ChromaError as exc:
+            self._fade = None
+            self._set_selection(self._committed)
+            self._sync()
+            self._say(str(exc), ERROR)
+            return False
+        self._shown = settings
+        if final:
+            self._committed = self.selection
+        return True
+
+    def _fall_back(self) -> None:
+        committed = self._committed
+        self._set_selection(committed)
+        target = committed.settings()
+        if self.session_state != READY:
+            return
+        if same_output(target, self._shown):
+            self._say(self.message + f" Kept: {committed.describe()}.", ERROR)
+            return
+        try:
+            self.session.apply_filter(target)
+        except WatchdogUnavailable as exc:
+            self._on_watchdog_lost(str(exc))
+            return
+        except ChromaError:
+            self._sync()
+            self._say(
+                self.message + " Returning to the previous setting also failed: press Reset.",
+                ERROR,
+            )
+            return
+        self._shown = target
+        self._say(self.message + f" Kept: {committed.describe()}.", ERROR)
+
+    def _forget_selection(self) -> None:
+        """The display is (or will be) back at its baseline: no palette, no dimming."""
+        self._fade = None
         self.preset_key = None
+        self.dimming = 1.0
+        self._shown = NEUTRAL
+        self._committed = Selection(None, self.strength, 1.0)
+
+    def reset(self) -> bool:
+        """Immediate restore of the captured baseline. Cancels any fade (SDD §2: Reset
+        bypasses transitions)."""
+        self._forget_selection()
         if self.session_state == UNAVAILABLE:
             self._run_recovery()
             self._notify()
@@ -301,9 +445,10 @@ class Controller:
         self._session_call(lambda: self.session.resolve_stale("discard"))
 
     def _session_call(self, fn: Callable[[], OpenReport]) -> None:
+        self._fade = None
         try:
             self._adopt(fn())
-            self.preset_key = None
+            self._forget_selection()
         except WatchdogUnavailable as exc:
             self._on_watchdog_lost(str(exc))
         except ChromaError as exc:
@@ -323,7 +468,7 @@ class Controller:
 
     def _on_watchdog_lost(self, reason: str) -> None:
         self.session_state = UNAVAILABLE
-        self.preset_key = None
+        self._forget_selection()
         self._say(f"The watchdog stopped ({reason}). Display changes are disabled.", ERROR)
         self._run_recovery()
 

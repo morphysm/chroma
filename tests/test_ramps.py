@@ -220,3 +220,55 @@ def test_a15_monochrome_unavailable_not_substituted():
         mono.settings(0.5)
     with pytest.raises(ValidationError):
         get_preset("nope")
+
+
+# --- transitions (milestone 0.2) -------------------------------------------------
+
+from chroma.ramps import NEUTRAL, blend, channel_factors, same_output  # noqa: E402
+
+_ENDPOINTS = [NEUTRAL] + [
+    p.settings(s, d)
+    for p in BUILTIN_PRESETS
+    if p.available
+    for s in (0.0, 0.35, 1.0)
+    for d in (0.5, 0.8, 1.0)
+]
+
+
+def test_blend_moves_each_channel_linearly_without_overshoot():
+    pairs = [(a, b) for a in _ENDPOINTS[::5] for b in _ENDPOINTS[::7]]
+    for a, b in pairs:
+        fa, fb = channel_factors(a), channel_factors(b)
+        prev = list(fa)
+        for i in range(1, 20):
+            t = i / 20
+            f = channel_factors(blend(a, b, t))
+            for c in range(3):
+                assert f[c] == pytest.approx((1 - t) * fa[c] + t * fb[c], abs=1e-12)
+                lo, hi = min(fa[c], fb[c]), max(fa[c], fb[c])
+                assert lo - 1e-12 <= f[c] <= hi + 1e-12
+                # monotone in t: never reverses direction
+                assert (f[c] - prev[c]) * (fb[c] - fa[c]) >= -1e-12
+                prev[c] = f[c]
+
+
+def test_blend_stays_valid_at_extremes():
+    deep_red_dim = get_preset("deep_red").settings(1.0, 0.5)  # factor 0.025 on blue
+    for t in (0.0, 1e-9, 0.25, 0.5, 0.999999, 1.0, -3, 7):
+        s = blend(deep_red_dim, NEUTRAL, t)
+        assert 0.5 <= s.dimming <= 1.0 and all(0.05 <= g <= 1.0 for g in s.gains)
+        s = blend(NEUTRAL, deep_red_dim, t)
+        assert 0.5 <= s.dimming <= 1.0 and all(0.05 <= g <= 1.0 for g in s.gains)
+
+
+def test_blend_frames_are_monotonic_ramps():
+    base = calibrated_ramp(1024)
+    assert base.is_monotonic()
+    for t in (0.1, 0.5, 0.9):
+        assert compute_ramp(base, blend(NEUTRAL, get_preset("amber").settings(0.8, 0.6), t)).is_monotonic()
+
+
+def test_same_output():
+    assert same_output(NEUTRAL, get_preset("daylight").settings(0.35))
+    assert same_output(NEUTRAL, get_preset("amber").settings(0.0))
+    assert not same_output(NEUTRAL, get_preset("amber").settings(0.01))

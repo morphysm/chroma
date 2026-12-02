@@ -2,7 +2,7 @@
 
 RGB gains are illustrative engineering values relative to the captured baseline —
 not measured spectral output, not Kelvin values, not prescriptions.
-Educational copy (palette_info.json) belongs to milestone 0.2.
+Educational copy lives separately in resources/palette_info.json (see chroma.info).
 """
 
 from __future__ import annotations

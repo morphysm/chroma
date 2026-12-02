@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "review": {
+    "status": "draft",
+    "note": "Educational copy is taken verbatim from CHROMA_SDD.md section 3 (tests enforce this). References have not been verified (SDD section 11), so no sources are cited yet."
+  },
+  "footer": "Ordinary screen blue light has not been shown to cause retinal damage under normal use. Filters do not replace eye examinations, breaks, ergonomic adjustments or medical treatment. Stop using a filter if it causes discomfort. No palette is prescribed for a medical condition.",
+  "palettes": {
+    "daylight": {
+      "category": "Neutral reference",
+      "description": "Neutral colour balance preserves the desktop's original appearance.",
+      "limitations": "Daytime light exposure helps regulate the sleep–wake cycle, but this preset does not increase light output or replace outdoor daylight.",
+      "sources": []
+    },
+    "warm_ivory": {
+      "category": "Visual comfort",
+      "description": "A warmer appearance may feel more comfortable for reading or writing. Individual preferences differ.",
+      "limitations": "Adjust screen brightness, font size and room lighting as needed; a warm filter has not been shown to prevent eye disease.",
+      "sources": []
+    },
+    "amber": {
+      "category": "Circadian research",
+      "description": "Reduces the relative output of the blue channel.",
+      "limitations": "Lower evening light exposure can support normal sleep timing, although the benefit depends on brightness, exposure duration and individual sensitivity. It does not guarantee better sleep.",
+      "sources": []
+    },
+    "deep_red": {
+      "category": "Visual physiology",
+      "description": "Strongly attenuates the green and blue channels. Dim red lighting may help preserve dark adaptation.",
+      "limitations": "Use low brightness and avoid tasks requiring accurate colour discrimination. A red screen is not a red-light photobiomodulation device.",
+      "sources": []
+    },
+    "forest_green": {
+      "category": "Experimental research",
+      "description": "Green is often associated with calmness and nature.",
+      "limitations": "Experimental studies have investigated controlled green-light exposure for migraine and pain. An ordinary desktop filter is not equivalent to those protocols and is not an established treatment.",
+      "sources": []
+    },
+    "ocean_blue": {
+      "category": "Light physiology / subjective associations",
+      "description": "Cool colours may be experienced as crisp or stimulating.",
+      "limitations": "Short-wavelength light can influence alertness and circadian timing, depending on exposure. This filter does not increase absolute blue output; avoid bright screens near bedtime.",
+      "sources": []
+    },
+    "violet": {
+      "category": "Traditional associations",
+      "description": "Violet is traditionally associated with reflection and contemplation.",
+      "limitations": "These associations are subjective and culturally variable. Specific medical benefits of a violet desktop filter have not been established.",
+      "sources": []
+    },
+    "monochrome": {
+      "category": "Personal preference",
+      "description": "Removing colour may reduce subjective visual distraction.",
+      "limitations": "This is a preference and accessibility option, not a medical treatment.",
+      "sources": [],
+      "availability": "Unavailable in this version: true grayscale needs a channel-mixing backend, which CHROMA does not have. It is never replaced by dimming."
+    }
+  }
+}

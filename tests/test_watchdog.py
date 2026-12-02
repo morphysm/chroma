@@ -160,7 +160,7 @@ def test_a20_missing_watchdog_controller_refuses(spec, mock, journal_dir):
 
 def test_watchdog_killed_after_apply_gui_runs_recovery(spec, mock, baseline, journal_dir):
     c = WatchdogClient(spec, journal_dir)
-    ctl = Controller(c, start_session=c.start,
+    ctl = Controller(c, start_session=c.start, transition_seconds=0,
                      recovery_runner=lambda: run_recovery_process(spec, journal_dir))
     try:
         assert ctl.start().session_state == "ready"

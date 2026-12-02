@@ -55,7 +55,7 @@ def test_runtime_lifecycle_makes_no_network_calls(monkeypatch, mock, journal_dir
     monkeypatch.setattr(socket.socket, "connect", deny)
     monkeypatch.setattr(socket, "create_connection", deny)
     monkeypatch.setattr(socket, "getaddrinfo", deny)
-    c = Controller(OwnerSession(mock, journal_dir, supervised=True))
+    c = Controller(OwnerSession(mock, journal_dir, supervised=True), transition_seconds=0)
     c.start()
     c.select_preset("amber")
     c.set_strength(0.7)
