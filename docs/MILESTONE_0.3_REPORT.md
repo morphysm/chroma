@@ -93,3 +93,12 @@ Owner result (2026-12-02, physical monitor HDMI-1, C34H89x): restore at start wo
 `recover --backend x11` afterwards said "nothing to recover", as expected after a clean
 close. Steps 1, 4 and 5 not reported.
 The new palette texts (DC-3) were checked by the owner in the real window: fine.
+
+Owner question after commit (2026-12-02): does CHROMA keep running after the window is
+closed? No. Checked with the real `chroma` GUI and the X11 backend on a private Xvfb,
+closing the window as a window manager does (WM_DELETE_WINDOW), three rounds: the GUI
+exited with code 0 within 0.11 s, the watchdog exited, no chroma process remained, the
+original ramp was back byte for byte and no journal was left. New automated test:
+`test_closing_the_window_ends_everything` (shown to fail if the app stays alive after
+close). Note: on Xvfb, a newly connected client can read a stale gamma ramp; ramp checks
+on Xvfb must use one reader that stays connected.

@@ -6,6 +6,7 @@ file so every process sees the same simulated CRTCs.
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -221,3 +222,61 @@ def test_watchdog_does_not_load_qt(client):
 def test_watchdog_runs_in_own_session(client):
     started(client)
     assert os.getsid(client.pid) != os.getsid(0)  # terminal Ctrl+C does not reach it
+
+
+# --- Owner rule (2026-12-02): closing the window ends CHROMA completely ------------
+
+CLOSE_SCRIPT = r"""
+import sys
+from pathlib import Path
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from chroma.app import run_gui
+from chroma.backends import BackendSpec
+
+qapp = QApplication(sys.argv)
+
+def close_window():
+    windows = [w for w in qapp.topLevelWidgets() if w.isVisible()]
+    print("closing", len(windows), flush=True)
+    for w in windows:
+        w.close()  # what the window's X button does
+
+QTimer.singleShot(2500, close_window)
+sys.exit(run_gui(BackendSpec("mock", sys.argv[1]), Path(sys.argv[2])))
+"""
+
+
+def _chroma_processes(journal_dir) -> list[str]:
+    found = []
+    for d in Path("/proc").iterdir():
+        try:
+            cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+            state = (d / "stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (OSError, IndexError):
+            continue
+        if str(journal_dir) in cmd and state != "Z":
+            found.append(f"{d.name}: {cmd}")
+    return found
+
+
+def test_closing_the_window_ends_everything(mock_path, mock, baseline, journal_dir, tmp_path):
+    # the last session left Amber on, so the window starts with a filter (DC-2)
+    config = tmp_path / "config" / "chroma"
+    config.mkdir(parents=True)
+    (config / "settings-mock.json").write_text(json.dumps(
+        {"schema_version": 2, "last_preset": "amber", "strength": 0.6, "dimming": 1.0,
+         "restore_last_filter_on_start": True, "display": "all"}))
+    gui = subprocess.Popen([sys.executable, "-c", CLOSE_SCRIPT, str(mock_path), str(journal_dir)],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        assert wait_until(lambda: ramps(mock) != baseline, timeout=10), "filter never applied"
+        assert _chroma_processes(journal_dir), "the watchdog should be running while the window is open"
+        assert gui.stdout.readline().strip() == "closing 1"
+        assert gui.wait(timeout=10) == 0  # the GUI process ends by itself
+    finally:
+        if gui.poll() is None:
+            gui.kill()
+    assert _chroma_processes(journal_dir) == []  # nothing keeps running
+    assert ramps(mock) == baseline  # original colours back
+    assert not JournalStore(journal_dir).exists()

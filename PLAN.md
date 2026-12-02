@@ -4,7 +4,7 @@ Source of truth for task state. Design: CHROMA_SDD.md.
 
 ## Current state (2026-12-02)
 
-- Milestone 0.1 committed (`10bd678`). Milestone 0.2 committed (`909b636`); the owner ran it on the physical monitor and reports the fades look smooth. Milestone 0.3 implemented on top, uncommitted; the owner confirmed restore at start and the new palette texts work on the physical monitor (2026-12-02). Tests: 330 passed, 3 skipped (the skipped ones are opt-in Xvfb tests, which pass when run: 3/3).
+- Milestone 0.1 committed (`10bd678`). Milestone 0.2 committed (`909b636`); the owner ran it on the physical monitor and reports the fades look smooth. Milestone 0.3 committed (`c0f5f6d`); the owner confirmed restore at start and the new palette texts work on the physical monitor (2026-12-02). Tests: 330 passed, 3 skipped (the skipped ones are opt-in Xvfb tests, which pass when run: 3/3).
 - Default backend is mock. The X11 backend passed on a private Xvfb, and the owner ran `selftest` on the physical monitor (HDMI-1, C34H89x): both the reset and crash phases restored the original ramp byte for byte. That is one monitor with no calibration loaded.
 - Owner run on the real machine (2026-12-02): pytest 208 passed / 3 skipped; mock GUI started and closed with no error; `probe --backend x11` gave CRTC 62, HDMI-1 (C34H89x), gamma size 1024, linear (no calibration loaded). The first selftest attempt aborted with nothing changed, because the owner typed `y`; the prompt now asks for the whole word YES and echoes the answer. The second attempt gave `SELFTEST PASS`.
 - Milestone 0.1 committed on `main` as the first commit (approved by the owner, 2026-12-02). No remote; nothing pushed.
@@ -22,10 +22,11 @@ Source of truth for task state. Design: CHROMA_SDD.md.
 ## Owner decisions
 
 - 2026-12-02: keep the window minimalist, as in 0.2. New features stay out of sight unless needed.
+- 2026-12-02: **closing the window must end CHROMA completely** (no process left running). Matches SDD §2: the window hides to the tray only if the user explicitly turns tray operation on; otherwise quit and restore. Verified: real GUI + X11 backend on a private Xvfb, closed the way a window manager does (WM_DELETE_WINDOW), 3/3 rounds: GUI exit 0 in ≤ 0.11 s, watchdog gone, no chroma process left, original ramp back byte for byte, no journal left. Guarded by `tests/test_watchdog.py::test_closing_the_window_ends_everything` (fails if the app stays alive after close). Tests: 331 passed, 3 skipped. Owner checked on the real machine: after closing, `pgrep` showed no CHROMA process. Committed.
 - 2026-12-02: **restore at start is important** → CHROMA starts the way it was left (last palette, intensity, dimming, display). Reset before closing → next start neutral. No switch in the window. Recorded as DC-2.
 - 2026-12-02: **custom palettes are removed from the design** (SDD §1 scope, §7, §9 0.3). The SDD file itself is unchanged; the change is recorded in docs/DECISIONS.md (DC-1).
 
-## Milestone 0.3 (approved by the owner 2026-12-02) — implemented, not committed
+## Milestone 0.3 (approved by the owner 2026-12-02) — done, committed
 
 - [x] 7. DC-2: restore at start on by default (settings schema 2, v1 files migrated), separate settings file for the mock backend, tests, docs
 
@@ -47,5 +48,4 @@ Owner: the info texts read as if the app were useless (mostly disclaimers; posit
 
 ## Blocked on the owner
 
-1. Decide whether to commit 0.3.
-2. Approve 0.4 (tray, scheduler, suspend/resume, coexistence) before any 0.4 work starts.
+1. Approve 0.4 (tray, scheduler, suspend/resume, coexistence) before any 0.4 work starts.
