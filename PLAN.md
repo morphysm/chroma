@@ -55,11 +55,11 @@ Full decision record: `docs/DECISIONS.md`. Earlier, longer PLAN: `git show 099a4
 ## Open bugs
 
 - Schedule, needs owner sign-off (changes SDD/decisions): (b) Reset pauses the schedule permanently, saved across restarts, including Reset from the eye's right-click menu; (d) the scheduled change is a 300 ms switch, not gradual; (e) any edit in Options throws away a hand choice and applies the schedule at once.
-- Schedule fixes: unverified on the real display (sleep/wake, real clock changes). Built: dist/morphysm-chroma_0.4.6_amd64.deb (41 MB, not in git); package metadata and `chroma --version` checked; not installed by the owner yet. Start at login: built and removed (owner, 2026-12-05: keep it simple).
-- Owner reported the schedule "did not work" while minimised (0.4.4). Not reproduced: mock display, real clock, window minimised fires on time with old and new code. Owner's settings showed a hand choice (Amber) in the 11:00–22:30 period; likely confusion: a slot lasts until the other time, OK applies the current slot at once, Reset pauses until Resume, X quits. Owner asked to check the 22:30 change on the real screen; result unknown.
+- Schedule fixes: minimised scheduled change confirmed by the owner (0.4.6); sleep/wake and real clock changes still unverified. Built: dist/morphysm-chroma_0.4.6_amd64.deb (41 MB, not in git); package metadata and `chroma --version` checked. Start at login: built and removed (owner, 2026-12-05: keep it simple).
+- Owner's earlier "schedule did not work" report (0.4.4): not reproduced; 0.4.6 confirmed working minimised by the owner.
 - Unverified on hardware: sleep/wake, monitor hotplug, calibration race (`docs/DECISIONS.md` items 11, 12, 15).
 - Unverified: screen reader (Orca) use (item 10).
-- Owner has 0.4.4 installed; 0.4.6 built, not installed (`sudo apt install ./dist/morphysm-chroma_0.4.6_amd64.deb`).
+- Owner installed 0.4.6 (2026-12-05) and confirmed on the physical desktop: with CHROMA minimised, the palette changed at the set time.
 
 ## Next 3 steps
 
