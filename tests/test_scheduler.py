@@ -129,3 +129,12 @@ def test_local_zone_follows_tz_and_falls_back():
     assert getattr(local_zone({"TZ": "Europe/Stockholm"}), "key", None) == "Europe/Stockholm"
     z = local_zone({"TZ": "Not/AZone"})
     assert datetime(2026, 1, 1, tzinfo=z).utcoffset() is not None
+
+
+def test_both_times_in_one_dst_gap_later_clock_time_wins():
+    berlin = zoneinfo.ZoneInfo("Europe/Berlin")  # 2026-03-29: 02:00 -> 03:00
+    for morning, evening, winner in (("02:40", "02:10", MORNING), ("02:10", "02:40", EVENING)):
+        s = ScheduleSettings(enabled=True, morning=morning, evening=evening)
+        p = current_period(at(berlin, 2026, 3, 29, 3, 30), s)
+        assert p.slot.name == winner and p.start == at(berlin, 2026, 3, 29, 3, 0)
+        assert next_change(at(berlin, 2026, 3, 29, 0, 30), s).slot.name == winner

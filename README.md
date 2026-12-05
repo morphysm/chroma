@@ -45,8 +45,8 @@ Not yet: accessibility review, resource profiling on the target desktop, graysca
 
 ## Install the package (Linux Mint 22 / Ubuntu 24.04 or newer, X11)
 
-Double-click `morphysm-chroma_0.4.5_amd64.deb` and choose Install (or
-`sudo apt install ./morphysm-chroma_0.4.5_amd64.deb`). The Debian package is called
+Double-click `morphysm-chroma_0.4.6_amd64.deb` and choose Install (or
+`sudo apt install ./morphysm-chroma_0.4.6_amd64.deb`). The Debian package is called
 `morphysm-chroma`; it replaces the earlier package `chroma` (0.4.0) automatically,
 unless that one is on hold (`sudo apt-mark unhold chroma` first). The app keeps its
 name: CHROMA in the menu, the `chroma` command. CHROMA then appears in the menu with

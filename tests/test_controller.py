@@ -769,8 +769,10 @@ def test_scheduled_change_during_a_pause_waits_for_resume(session, store, mock, 
     now.set(2026, 6, 10, 21, 0)
     c.heartbeat()
     assert ramps(mock) == baseline and c.view().preset_key == "amber"
+    assert c.view().schedule_line == "Schedule: filters paused, Daylight at 08:00."
     c.resume_filters()
     assert mock.current_ramp(63) == amber(baseline)
+    assert c.view().schedule_line == "Schedule: Amber now, Daylight at 08:00."
 
 
 def test_saving_an_unchanged_schedule_keeps_a_choice_by_hand(session, store):
@@ -819,3 +821,105 @@ def test_running_colour_program_mentioned_at_start(session, store):
     v = c.view()
     assert v.level == "warning" and "Redshift is running" in v.message
 
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def count_applies(c):
+    calls = []
+    orig = c.session.apply_settings
+
+    def counted(*a, **kw):
+        calls.append(1)
+        return orig(*a, **kw)
+
+    c.session.apply_settings = counted
+    return calls
+
+
+def test_failed_scheduled_change_is_retried(session, store, mock, baseline):
+    now, clk = Now(2026, 6, 10, 20, 59), Clock()
+    c = sched(session, store, now, clock=clk)
+    c.set_schedule(ON)
+    mock.inject_apply_failure(63, times=1)
+    now.set(2026, 6, 10, 21, 0, 1)
+    c.heartbeat()
+    v = c.view()
+    assert v.preset_key == "daylight" and ramps(mock) == baseline
+    assert v.schedule_line == "Schedule: Amber not applied yet, Daylight at 08:00."
+    calls = count_applies(c)
+    for _ in range(14):  # 28 s: not yet
+        now.advance(seconds=2)
+        clk.t += 2
+        c.heartbeat()
+    assert not calls
+    clk.t += 2
+    c.heartbeat()
+    v = c.view()
+    assert v.preset_key == "amber" and mock.current_ramp(63) == amber(baseline)
+    assert v.schedule_line == "Schedule: Amber now, Daylight at 08:00."
+    n = len(calls)
+    for _ in range(50):
+        clk.t += 60
+        c.heartbeat()
+    assert len(calls) == n  # applied: no more attempts
+
+
+def test_scheduled_retries_back_off(session, store, mock):
+    now, clk = Now(2026, 6, 10, 20, 59), Clock()
+    c = sched(session, store, now, clock=clk)
+    c.set_schedule(ON)
+    mock.inject_apply_failure(63, times=-1)
+    now.set(2026, 6, 10, 21, 0, 1)
+    c.heartbeat()
+    calls = count_applies(c)
+    attempts = []
+    for step in range(0, 1300, 2):  # about 22 minutes of heartbeats
+        clk.t = 1000.0 + step
+        before = len(calls)
+        c.heartbeat()
+        if len(calls) > before:
+            attempts.append(step)
+    assert attempts[:4] == [30, 90, 210, 450]  # 30, 60, 120, 240 s apart
+    assert all(b - a <= 600 for a, b in zip(attempts, attempts[1:]))
+
+
+def test_choice_by_hand_stops_the_retries(session, store, mock, baseline):
+    now, clk = Now(2026, 6, 10, 20, 59), Clock()
+    c = sched(session, store, now, clock=clk)
+    c.set_schedule(ON)
+    mock.inject_apply_failure(63, times=1)
+    now.set(2026, 6, 10, 21, 0, 1)
+    c.heartbeat()
+    c.select_preset("violet")
+    clk.t += 1000
+    c.heartbeat()
+    v = c.view()
+    assert v.preset_key == "violet" and "your own choice" in v.schedule_line
+
+
+def test_scheduled_change_keeps_the_dimming(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 20, 0)
+    c = sched(session, store, now)
+    c.set_schedule(ON)
+    c.set_dimming(0.8)
+    now.set(2026, 6, 10, 21, 0)
+    c.heartbeat()
+    v = c.view()
+    assert v.preset_key == "amber" and v.dimming == 0.8
+    assert mock.current_ramp(63) == compute_ramp(baseline[63], get_preset("amber").settings(0.35, 0.8))
+
+
+def test_start_with_schedule_on_keeps_the_saved_dimming(session, store, mock, baseline):
+    store.save(Settings(dimming=0.8, schedule=ON))
+    c = sched(session, store, Now(2026, 6, 10, 22, 0))
+    v = c.view()
+    assert v.preset_key == "amber" and v.dimming == 0.8
+    assert mock.current_ramp(63) == compute_ramp(baseline[63], get_preset("amber").settings(0.35, 0.8))
+    c.shutdown()

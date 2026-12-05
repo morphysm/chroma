@@ -24,7 +24,10 @@ triggers a refresh.
 * Pause filters / Resume filters (the menu icon's right-click entry): the displays show their original colours,
   the choice is kept, and nothing is forgotten or saved as "no palette".
 * The optional schedule (SDD §6). The heartbeat (every 2 s) applies a scheduled
-  change once per period (``scheduler.py``). Choosing a palette, intensity or dimming
+  change once per period (``scheduler.py``); if it could not be applied it is tried
+  again (30 s, then doubling up to 10 min) until it is, the user takes over, or the
+  period ends. It changes palette and intensity; dimming and the display choice stay
+  as the user set them. The schedule line says what the displays really show. Choosing a palette, intensity or dimming
   by hand while the schedule is on lasts until the next scheduled change. Reset pauses
   the schedule until Resume schedule (A13). With the schedule on, CHROMA starts with
   what the schedule says for now, unless the user chose by hand in this same period.
@@ -88,6 +91,10 @@ CLOSED = "closed"
 INFO, WARNING, ERROR = "info", "warning", "error"
 
 TRANSITION_SECONDS = 0.3  # SDD §2: "interpolate transitions over about 300 ms"
+# A scheduled change that could not be applied is tried again: first after 30 s, then
+# twice as long each time, at most every 10 minutes (a failing display is not hammered).
+SCHEDULE_RETRY_FIRST = 30.0
+SCHEDULE_RETRY_MAX = 600.0
 
 Shown = dict[int, FilterSettings]  # per CRTC: what the display shows, relative to baseline
 
@@ -194,6 +201,11 @@ class Controller:
         self.suspend_reason = ""
         self._now = now or local_now
         self._period: str | None = None  # schedule period last seen (see scheduler.Period.key)
+        # What the schedule is putting on the displays in this period, and its name
+        # ("morning"/"evening"), until it is confirmed applied or the user takes over.
+        self._sched_target: tuple[Selection, str] | None = None
+        self._sched_retry_at = 0.0
+        self._sched_backoff = SCHEDULE_RETRY_FIRST
         # Looked up at call time so tests can replace the coexistence probes.
         self._likely_causes = likely_causes or (lambda: coexistence.likely_causes())
         self._start_warning = start_warning or (lambda: coexistence.start_warning())
@@ -270,6 +282,8 @@ class Controller:
         if self.session_state != READY:
             return self.view()
         s = self._settings
+        if s.restore_last_filter_on_start:
+            self.dimming = s.dimming  # a scheduled palette keeps the user's dimming
         if not self._schedule_check() and s.restore_last_filter_on_start and (
             s.last_preset or s.dimming < 1.0
         ):
@@ -455,6 +469,7 @@ class Controller:
         sched = self._settings.schedule
         if not sched.enabled:
             self._period = None
+            self._sched_target = None
             return False
         if self.session_state != READY:
             return False
@@ -463,17 +478,48 @@ class Controller:
         except (ValueError, OverflowError):
             return False
         if period.key == self._period:
-            return False
+            return self._schedule_retry()
         self._period = period.key
+        self._sched_target = None
+        self._sched_backoff = SCHEDULE_RETRY_FIRST
         if sched.paused or sched.override == period.key:
             return False  # paused by Reset, or the user chose by hand in this period
         if sched.override is not None:
             self._update_schedule(override=None)
         slot = period.slot
-        sel = Selection(slot.preset, slot.strength, 1.0, self.display)
-        name = "morning" if slot.name == "morning" else "evening"
+        # Dimming and the display choice stay as the user set them.
+        sel = Selection(slot.preset, slot.strength, self.dimming, self.display)
+        self._sched_target = (sel, slot.name)
+        self._apply_scheduled()
+        return True
+
+    def _apply_scheduled(self) -> None:
+        sel, name = self._sched_target
+        sel = replace(sel, dimming=self.dimming, display=self.display)
         self._change(sel, by_hand=False, message=f"Schedule ({name}): {sel.describe()}.")
         self._save()
+        self._sched_retry_at = self._clock() + self._sched_backoff
+
+    def _schedule_applied(self) -> bool:
+        """The schedule's palette for this period is what was last fully applied."""
+        if self._sched_target is None:
+            return True
+        sel, _ = self._sched_target
+        c = self._committed
+        return c.preset_key == sel.preset_key and c.strength == sel.strength
+
+    def _schedule_retry(self) -> bool:
+        """Same period: if its change did not get onto the displays, try again later."""
+        if self._sched_target is None or self._fade is not None:
+            return False
+        sched = self._settings.schedule
+        if sched.paused or sched.override == self._period or self._schedule_applied():
+            self._sched_target = None  # done, or the user took over
+            return False
+        if self._clock() < self._sched_retry_at:
+            return False
+        self._sched_backoff = min(self._sched_backoff * 2, SCHEDULE_RETRY_MAX)
+        self._apply_scheduled()
         return True
 
     def _schedule_line(self) -> str:
@@ -489,9 +535,16 @@ class Controller:
             return ""
         at = nxt.start.astimezone(now.tzinfo).strftime("%H:%M")
         then = get_preset(nxt.slot.preset).name
+        name = get_preset(cur.slot.preset).name
+        # Say what the displays show, not only what the schedule intends.
+        if self.filters_paused:
+            return f"Schedule: filters paused, {then} at {at}."
         if sched.override == cur.key:
             return f"Schedule: your own choice until {at}, then {then}."
-        return f"Schedule: {get_preset(cur.slot.preset).name} now, {then} at {at}."
+        pending = cur.key != self._period or (self._fade is None and not self._schedule_applied())
+        if pending:
+            return f"Schedule: {name} not applied yet, {then} at {at}."
+        return f"Schedule: {name} now, {then} at {at}."
 
     @staticmethod
     def _check(name: str, value: float, lo: float, hi: float) -> float:

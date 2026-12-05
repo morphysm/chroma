@@ -9,7 +9,9 @@ Two daily changes by the local wall clock, "morning" and "evening". Each one sta
   - on a daylight-saving gap (02:30 when clocks jump from 02:00 to 03:00) that is the
     end of the gap (03:00);
   - when an hour repeats (clocks go back), only the first occurrence counts, so a
-    change never fires twice.
+    change never fires twice;
+  - when both times fall in the same gap they happen at the same instant, and the
+    later wall-clock time wins.
 * Every comparison is made in UTC. (Python compares two times of the same zone by
   their clock face, which gets a repeated hour wrong.)
 * A period is identified by the absolute time it started. The controller applies a
@@ -91,7 +93,9 @@ def _changes(now: datetime, s: ScheduleSettings, days: range) -> list[Period]:
         day = today + timedelta(days=offset)
         for slot in slots(s):
             out.append(Period(slot, change_time(day, slot.at, zone)))
-    return sorted(out, key=lambda p: p.start)
+    # Both times inside one daylight-saving gap become the same instant (the end of the
+    # gap); then the later wall-clock time is the one that takes effect.
+    return sorted(out, key=lambda p: (p.start, p.slot.at))
 
 
 def current_period(now: datetime, s: ScheduleSettings) -> Period:
@@ -102,9 +106,11 @@ def current_period(now: datetime, s: ScheduleSettings) -> Period:
 
 
 def next_change(now: datetime, s: ScheduleSettings) -> Period:
-    """The next change strictly after ``now``."""
+    """The next change strictly after ``now`` (of two at the same instant, the one
+    that takes effect)."""
     utc = now.astimezone(timezone.utc) if now.tzinfo else now
-    return next(p for p in _changes(now, s, range(0, 3)) if p.start > utc)
+    later = [p for p in _changes(now, s, range(0, 3)) if p.start > utc]
+    return [p for p in later if p.start == later[0].start][-1]
 
 
 def local_zone(environ: dict[str, str] | None = None) -> tzinfo:

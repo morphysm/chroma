@@ -6,9 +6,12 @@ Full decision record: `docs/DECISIONS.md`. Earlier, longer PLAN: `git show 099a4
 ## Goal
 
 - Next: a Windows version of CHROMA (owner, 2026-12-02: "We do the windows version another day", then "it is our next step").
-- Linux version is done: 0.4.5, committed on `main` (`3750b27`, `099a4b7`), not pushed.
+- Linux version is done: 0.4.6 (schedule fixes), committed on `main`, not pushed.
 
 ## Done
+
+- Schedule fixes, 0.4.6 (2026-12-05): failed scheduled change retried (30 s, doubling, max 10 min) until applied, hand choice or Reset; schedule line says what is shown (filters paused / not applied yet); scheduled change keeps dimming and display choice, start keeps saved dimming when restore-on-start is on; DST tie → later wall-clock time wins. `src/chroma/controller.py`, `src/chroma/scheduler.py`, 6 new tests + 1 extended in `tests/test_controller.py`, `tests/test_scheduler.py`. Suite: 430 passed, 11 skipped (sandbox).
+- Portable Linux 0.4.5 ZIP built: dist/CHROMA-0.4.5-Linux-x86_64.zip; archive integrity and executable help checked, full GUI on another machine unverified.
 
 - Milestones 0.1–0.4 committed: `10bd678`, `909b636`, `c0f5f6d`, `49973f2` (close test), `f81a197`.
 - Icons from the owner's design: `packaging/make_icons.py`, `packaging/icons/` (`source.png`, PNG 16–512, `chroma.ico` 16–256), `src/chroma/resources/chroma.png`.
@@ -51,10 +54,12 @@ Full decision record: `docs/DECISIONS.md`. Earlier, longer PLAN: `git show 099a4
 
 ## Open bugs
 
-- None known.
+- Schedule, needs owner sign-off (changes SDD/decisions): (b) Reset pauses the schedule permanently, saved across restarts, including Reset from the eye's right-click menu; (d) the scheduled change is a 300 ms switch, not gradual; (e) any edit in Options throws away a hand choice and applies the schedule at once.
+- Schedule fixes: unverified on the real display (sleep/wake, real clock changes). Built: dist/morphysm-chroma_0.4.6_amd64.deb (41 MB, not in git); package metadata and `chroma --version` checked; not installed by the owner yet. Start at login: built and removed (owner, 2026-12-05: keep it simple).
+- Owner reported the schedule "did not work" while minimised (0.4.4). Not reproduced: mock display, real clock, window minimised fires on time with old and new code. Owner's settings showed a hand choice (Amber) in the 11:00–22:30 period; likely confusion: a slot lasts until the other time, OK applies the current slot at once, Reset pauses until Resume, X quits. Owner asked to check the 22:30 change on the real screen; result unknown.
 - Unverified on hardware: sleep/wake, monitor hotplug, calibration race (`docs/DECISIONS.md` items 11, 12, 15).
 - Unverified: screen reader (Orca) use (item 10).
-- 0.4.5 not installed by the owner (only the licence notice changed from 0.4.4).
+- Owner has 0.4.4 installed; 0.4.6 built, not installed (`sudo apt install ./dist/morphysm-chroma_0.4.6_amd64.deb`).
 
 ## Next 3 steps
 

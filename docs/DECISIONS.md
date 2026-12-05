@@ -565,3 +565,19 @@ third-party notices. The bundled Qt/PySide6 is LGPL-3.0, which allows this. The 
 chose "GPL-3.0"; "or later" is the FSF's standard notice and was applied without asking
 again (changing it to "only" is a one-line edit).
 
+
+**ADR-39: Schedule fixes (owner, 2026-12-05).** A review of the schedule found:
+- A scheduled change that could not be applied is tried again: 30 s, then doubling, at
+  most every 10 minutes, until it is applied, the user chooses by hand, Reset, or the
+  period ends. Before, it was marked done and never retried in that period.
+- The schedule line says what the displays show ("filters paused", "not applied yet"),
+  not only what the schedule intends.
+- A scheduled change keeps the user's dimming and display choice (before: dimming went
+  back to 100% twice a day).
+- Both times inside one daylight-saving gap: the later wall-clock time wins.
+A start-at-login option was built and then removed the same day (owner: keep it simple);
+D31 stands. The schedule works while CHROMA runs, minimised included (checked with the
+mock display, real clock, window minimised, old and new code). X still quits (ADR-35).
+Still for the owner to decide: Reset pausing the schedule until Resume (A13), a gradual
+scheduled change, and Options edits replacing a choice by hand.
+Unverified on the real display: sleep/wake and real clock changes.
