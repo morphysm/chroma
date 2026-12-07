@@ -666,22 +666,31 @@ def test_choice_by_hand_lasts_until_the_next_change(session, store, mock, baseli
     assert store.load().settings.schedule.override is None
 
 
-def test_a13_reset_pauses_the_schedule(session, store, mock, baseline):
-    now = Now(2026, 6, 10, 22, 0)
+def test_reset_pauses_until_next_change(session, store, mock, baseline):
+    now = Now(2026, 6, 10, 20, 59)
     c = sched(session, store, now)
     c.set_schedule(ON)
     c.reset()
     v = c.view()
     assert ramps(mock) == baseline and v.preset_key is None
-    assert "schedule is paused" in v.message and v.schedule_line == "Schedule paused after Reset."
+    assert v.schedule_line == "Schedule: paused until 21:00, then Amber."
     assert "resume_schedule" in v.actions
-    writes = mock.write_count()
-    for hour in (8, 21):  # two scheduled changes pass
-        now.set(2026, 6, 11, hour, 0)
-        c.heartbeat()
-    assert mock.write_count() == writes and ramps(mock) == baseline
-    assert c.resume_schedule()
-    assert mock.current_ramp(63) == amber(baseline) and c.view().schedule_line.startswith("Schedule: Amber now")
+    now.set(2026, 6, 10, 21, 0)
+    c.heartbeat()
+    assert mock.current_ramp(63) == amber(baseline)
+    assert store.load().settings.schedule.override is None
+
+
+def test_legacy_permanent_pause_migrates(session, store, mock, baseline):
+    from dataclasses import replace
+    store.save(Settings(schedule=replace(ON, paused=True)))
+    now = Now(2026, 6, 10, 20, 59)
+    c = sched(session, store, now)
+    assert not c.schedule.paused and c.schedule.override is not None
+    assert ramps(mock) == baseline
+    now.set(2026, 6, 10, 21, 0)
+    c.heartbeat()
+    assert mock.current_ramp(63) == amber(baseline)
 
 
 def test_waking_up_days_later_applies_only_the_current_period(session, store, mock, baseline):
@@ -736,7 +745,7 @@ def test_start_after_reset_stays_neutral_and_paused(session, store, mock, journa
     c.reset()
     c.shutdown()
     c2 = sched(OwnerSession(mock, journal_dir, supervised=True), store, now)
-    assert ramps(mock) == baseline and c2.view().schedule_line == "Schedule paused after Reset."
+    assert ramps(mock) == baseline and c2.view().schedule_line == "Schedule: paused until 08:00, then Daylight."
     c2.shutdown()
 
 

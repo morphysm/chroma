@@ -417,7 +417,7 @@ def test_reset_with_schedule_shows_resume_schedule(ui, qapp):
     controller.set_schedule({"enabled": True})
     w.reset_btn.click()
     qapp.processEvents()
-    assert w.schedule_label.text() == "Schedule paused after Reset."
+    assert w.schedule_label.text().startswith("Schedule: paused until ")
     assert w.resume_schedule_btn.isVisibleTo(w)
     w.resume_schedule_btn.click()
     qapp.processEvents()

@@ -72,7 +72,7 @@ class OptionsDialog(QDialog):
             self.rows[name] = (time_edit, preset, strength)
         note = QLabel(
             "Uses your computer's clock; no location is needed. The schedule works while "
-            "CHROMA is running. Reset pauses it; choosing a palette yourself lasts until the "
+            "CHROMA is running. Reset pauses it until the next change; choosing a palette yourself lasts until the "
             "next scheduled change."
         )
         note.setWordWrap(True)

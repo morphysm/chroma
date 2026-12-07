@@ -54,7 +54,8 @@ Full decision record: `docs/DECISIONS.md`. Earlier, longer PLAN: `git show 099a4
 
 ## Open bugs
 
-- Schedule, needs owner sign-off (changes SDD/decisions): (b) Reset pauses the schedule permanently, saved across restarts, including Reset from the eye's right-click menu; (d) the scheduled change is a 300 ms switch, not gradual; (e) any edit in Options throws away a hand choice and applies the schedule at once.
+- 2026-12-07: owner approved changing Reset to pause only until the next scheduled change. Implemented in controller, with migration of existing permanent pauses on startup and updated schedule status; 119 controller, UI and scheduler tests passed outside sandbox. Built dist/morphysm-chroma_0.4.7_amd64.deb; owner installed 0.4.7. Physical minimized-window behavior remains unverified. Root cause of original pause is unverified.
+- Schedule, needs owner sign-off (changes SDD/decisions): (d) the scheduled change is a 300 ms switch, not gradual; (e) any edit in Options throws away a hand choice and applies the schedule at once.
 - Schedule fixes: minimised scheduled change confirmed by the owner (0.4.6); sleep/wake and real clock changes still unverified. Built: dist/morphysm-chroma_0.4.6_amd64.deb (41 MB, not in git); package metadata and `chroma --version` checked. Start at login: built and removed (owner, 2026-12-05: keep it simple).
 - Owner's earlier "schedule did not work" report (0.4.4): not reproduced; 0.4.6 confirmed working minimised by the owner.
 - Unverified on hardware: sleep/wake, monitor hotplug, calibration race (`docs/DECISIONS.md` items 11, 12, 15).

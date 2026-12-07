@@ -29,7 +29,7 @@ triggers a refresh.
   period ends. It changes palette and intensity; dimming and the display choice stay
   as the user set them. The schedule line says what the displays really show. Choosing a palette, intensity or dimming
   by hand while the schedule is on lasts until the next scheduled change. Reset pauses
-  the schedule until Resume schedule (A13). With the schedule on, CHROMA starts with
+  the schedule until the next scheduled change. With the schedule on, CHROMA starts with
   what the schedule says for now, unless the user chose by hand in this same period.
 """
 
@@ -282,6 +282,11 @@ class Controller:
         if self.session_state != READY:
             return self.view()
         s = self._settings
+        if s.schedule.enabled and s.schedule.paused:
+            # Migrate the old permanent Reset pause to the current period.
+            self._update_schedule(paused=False, override=current_period(self._now(), s.schedule).key)
+            self._save()
+            s = self._settings
         if s.restore_last_filter_on_start:
             self.dimming = s.dimming  # a scheduled palette keeps the user's dimming
         if not self._schedule_check() and s.restore_last_filter_on_start and (
@@ -540,6 +545,8 @@ class Controller:
         if self.filters_paused:
             return f"Schedule: filters paused, {then} at {at}."
         if sched.override == cur.key:
+            if self.preset_key is None and self.dimming >= 1.0:
+                return f"Schedule: paused until {at}, then {then}."
             return f"Schedule: your own choice until {at}, then {then}."
         pending = cur.key != self._period or (self._fade is None and not self._schedule_applied())
         if pending:
@@ -710,12 +717,15 @@ class Controller:
 
     def reset(self) -> bool:
         """Immediate restore of the captured baseline. Cancels any fade (SDD §2: Reset
-        bypasses transitions). Pauses the schedule until Resume schedule (SDD §6, A13)."""
+        bypasses transitions). The schedule resumes at its next change."""
         self._forget_selection()
         schedule_note = ""
         if self._settings.schedule.enabled:
-            self._update_schedule(paused=True, override=None)
-            schedule_note = " The schedule is paused until you choose Resume schedule."
+            period = current_period(self._now(), self._settings.schedule)
+            self._period = period.key
+            self._sched_target = None
+            self._update_schedule(paused=False, override=period.key)
+            schedule_note = " The schedule resumes at the next scheduled change."
         if self.session_state == UNAVAILABLE:
             self._run_recovery()
             self._notify()

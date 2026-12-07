@@ -36,7 +36,7 @@ Milestone 0.3, personalization (custom palettes were removed from the design by 
 
 Milestone 0.4, automation (all off until turned on under **Options…**):
 
-- schedule: a morning and an evening palette by your computer's clock (default when turned on: Daylight at 08:00, Amber at 21:00); choosing a palette yourself lasts until the next change; Reset pauses the schedule
+- schedule: a morning and an evening palette by your computer's clock (default when turned on: Daylight at 08:00, Amber at 21:00); choosing a palette yourself lasts until the next change; Reset pauses the schedule until the next scheduled change
 - closing the window (X) always quits CHROMA and restores the original colours. To keep a palette on, minimise the window: the eye stays in the panel. There is no tray icon (owner decisions after 0.4: the eye is the only icon, and X always quits)
 - another program changing the colours (Night Light, Redshift, …) is noticed within about 2 s while a filter is on; CHROMA pauses itself, names the likely program, and never fights it
 - after the computer wakes from sleep, a filter the system had reset is put back quietly

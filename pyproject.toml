@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chroma"
-version = "0.4.6"
+version = "0.4.7"
 description = "CHROMA — offline desktop colour-filter utility for X11 (not a medical device)"
 readme = "README.md"
 requires-python = ">=3.10"
